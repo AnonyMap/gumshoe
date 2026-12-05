@@ -7,3 +7,4 @@ deploy/hermes-data/
 deploy/hermes-soul/
 deploy/hermes-soul-incognito/
 deploy/searxng/
+_site/

@@ -11,6 +11,9 @@
 'use strict';
 
 const REDACTED = '__gumshoe_redacted__';
+// Path prefix the app is served under: '' normally, '/gumshoe' for the static
+// GitHub Pages demo (set via <html data-base>). Used for in-app URLs only.
+const BASE = (document.documentElement.dataset.base || '').replace(/\/$/, '');
 const $ = (id) => document.getElementById(id);
 
 /** Application state (in memory only — PRIVACY). */
@@ -183,7 +186,7 @@ function setIncognito(on) {
       $('instance').value = m.default_instance;
     }
   }
-  history.replaceState(null, '', on ? '/incognito' : '/');
+  history.replaceState(null, '', on ? `${BASE}/incognito` : `${BASE}/`);
   goHome();
   document.title = on ? 'Gumshoe (incognito)' : 'Gumshoe';
 }
@@ -279,7 +282,7 @@ async function runSearch(query, mode) {
 
   // PRIVACY: only normal mode records the query in the address bar.
   if (!S.incognito) {
-    const url = `/search?q=${encodeURIComponent(query)}`;
+    const url = `${BASE}/search?q=${encodeURIComponent(query)}`;
     if (location.pathname + location.search !== url) history.pushState({ query, mode }, '', url);
     document.title = `${query} · Gumshoe`;
   }
@@ -847,7 +850,7 @@ async function init() {
   selectMode(S.meta.default_mode || 'quick'); // the configured default, every time
   applyTheme(currentTheme());
   $('theme-btn').addEventListener('click', () => applyTheme(THEMES[(THEMES.indexOf(currentTheme()) + 1) % THEMES.length]));
-  const startIncognito = location.pathname === '/incognito';
+  const startIncognito = location.pathname.replace(/\/$/, '').endsWith('/incognito');
   const params = new URLSearchParams(location.search);
   if (startIncognito) setIncognito(true);
   updatePickers();
@@ -864,7 +867,7 @@ async function init() {
   document.querySelectorAll('[data-drawer]').forEach((b) => b.addEventListener('click', () => openDrawer(b.dataset.drawer)));
   $('drawer-close').addEventListener('click', closeDrawer);
   $('scrim').addEventListener('click', closeDrawer); // click outside the panel closes it
-  $('brand').addEventListener('click', (e) => { e.preventDefault(); history.replaceState(null, '', S.incognito ? '/incognito' : '/'); goHome(); });
+  $('brand').addEventListener('click', (e) => { e.preventDefault(); history.replaceState(null, '', S.incognito ? `${BASE}/incognito` : `${BASE}/`); goHome(); });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && $('drawer').dataset.open === 'true') { closeDrawer(); return; }
     // Type anywhere to search: a printable key outside any form field moves

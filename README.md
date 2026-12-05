@@ -1,5 +1,7 @@
 # Gumshoe
 
+> **Try it in your browser:** [anonymap.github.io/gumshoe](https://anonymap.github.io/gumshoe/), a static preview of the real UI with fake engines, a fake model and a fake agent.
+>
 > **Installing with an AI agent?** Give it this repository's link and tell it to follow [INSTALL.md](INSTALL.md).
 
 A self-hosted search engine for your own AI server. It searches several engines at once, answers with citations using any OpenAI-compatible model (local or cloud), and can hand a question to a [Hermes Agent](https://hermes-agent.nousresearch.com/docs) to research on its own. An incognito mode stores nothing and can send every search, and the agent's own traffic, out through a WireGuard tunnel of your choosing.
