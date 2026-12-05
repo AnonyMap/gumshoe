@@ -74,10 +74,12 @@ impl AppState {
             config_path,
             config: RwLock::new(cfg),
         });
-        // Make sure file-mode Hermes instances have the current SOUL.
-        for r in state.soul.sync_files(&state.config()) {
+        // Make sure file-mode Hermes instances have the current SOUL, and
+        // Gumshoe-managed Hermes containers have an up-to-date config.yaml.
+        let cfg = state.config();
+        for r in state.soul.sync_files(&cfg).into_iter().chain(crate::hermes::managed::write_seeds(&cfg)) {
             if !r.ok {
-                tracing::warn!(instance = %r.instance, "SOUL.md sync failed: {}", r.message);
+                tracing::warn!(instance = %r.instance, "Hermes sync failed: {}", r.message);
             }
         }
         Ok(state)
@@ -101,6 +103,8 @@ impl AppState {
         }
         *self.config.write().unwrap() = new.clone();
         self.egress.reset().await;
-        Ok(self.soul.sync_files(&new))
+        let mut sync = self.soul.sync_files(&new);
+        sync.extend(crate::hermes::managed::write_seeds(&new));
+        Ok(sync)
     }
 }

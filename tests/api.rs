@@ -350,3 +350,26 @@ async fn opensearch_uses_public_url() {
     let (_, _, body) = send(&app, get("/opensearch.xml")).await;
     assert!(body.contains("https://search.example.com/search?q={searchTerms}"));
 }
+
+#[tokio::test]
+async fn default_mode_is_configurable_and_exposed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = demo_config(dir.path());
+    cfg.ui.default_mode = gumshoe::policy::Mode::Deep;
+    let (app, _) = app(cfg);
+    let (_, _, body) = send(&app, get("/api/meta")).await;
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["default_mode"], "deep");
+}
+
+#[tokio::test]
+async fn theme_script_is_served_and_allowed_by_csp() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = app(demo_config(dir.path()));
+    let (status, headers, body) = send(&app, get("/assets/theme.js")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers["content-type"].to_str().unwrap().starts_with("text/javascript"));
+    assert!(body.contains("gumshoe.theme"));
+    let (_, _, html) = send(&app, get("/")).await;
+    assert!(html.contains("/assets/theme.js") && !html.contains("<script>"), "no inline scripts (CSP)");
+}

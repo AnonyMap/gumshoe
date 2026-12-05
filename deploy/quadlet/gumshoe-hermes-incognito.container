@@ -5,19 +5,15 @@ After=gumshoe.service
 [Container]
 Image=docker.io/nousresearch/hermes-agent:latest
 ContainerName=gumshoe-hermes-incognito
-Exec=gateway run
+Exec=sh -c "cp /seed/config.yaml /opt/data/config.yaml && cp /seed/SOUL.md /opt/data/SOUL.md && exec hermes gateway run"
 # HERMES_HOME in RAM: a restart erases every session, memory and log.
 Tmpfs=/opt/data:rw,size=512m,mode=1777
-Environment=API_SERVER_ENABLED=true API_SERVER_HOST=0.0.0.0 HERMES_SKIP_CONFIG_MIGRATION=1
-Environment=NO_PROXY=gumshoe,localhost,127.0.0.1 no_proxy=gumshoe,localhost,127.0.0.1
-EnvironmentFile=%h/gumshoe/.env
-# Quadlet cannot interpolate variables, so setup.sh writes the values this
-# container needs (HTTP(S)_PROXY with the gateway token, API_SERVER_KEY)
-# into hermes-incognito.env.
-EnvironmentFile=%h/gumshoe/hermes-incognito.env
-Volume=%h/gumshoe/hermes-incognito/config.yaml:/opt/data/config.yaml:ro,z
-Volume=%h/gumshoe/hermes-soul-incognito/SOUL.md:/opt/data/SOUL.md:z
-Network=gumshoe-incognito.network
+Environment=API_SERVER_HOST=0.0.0.0 NO_PROXY=gumshoe,localhost,127.0.0.1 no_proxy=gumshoe,localhost,127.0.0.1
+# hermes-incognito.env holds API_SERVER_KEY, GUMSHOE_MCP_INCOGNITO_TOKEN and
+# the HTTP(S)_PROXY lines pointing at Gumshoe's gateway (see README.md here).
+EnvironmentFile=%h/gumshoe/deploy/hermes-incognito.env
+Volume=%h/gumshoe/deploy/data/hermes-seed-incognito:/seed:ro,z
+Network=gumshoe-private.network
 
 [Service]
 Restart=always

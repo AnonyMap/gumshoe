@@ -13,6 +13,7 @@
 //! ephemeral instance, by the incognito gateway (`egress::gateway`).
 
 pub mod container;
+pub mod managed;
 pub mod soul;
 
 use std::time::Duration;
@@ -135,6 +136,7 @@ mod tests {
             provider: Some("openrouter".into()),
             seed_results: true,
             restart: None,
+            managed: None,
         }
     }
 

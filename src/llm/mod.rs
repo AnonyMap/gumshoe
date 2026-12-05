@@ -147,6 +147,11 @@ fn interpret(ev: &sse::SseEvent, think: &mut ThinkFilter) -> anyhow::Result<Vec<
     let Ok(v) = serde_json::from_str::<Value>(&ev.data) else { return Ok(Vec::new()) };
     match ev.event.as_deref() {
         Some("hermes.tool.progress") => {
+            // Hermes sends one frame with status "running" when a tool starts
+            // and one with "completed" when it ends; show each tool once.
+            if v.get("status").and_then(Value::as_str) == Some("completed") {
+                return Ok(Vec::new());
+            }
             let (tool, detail) = tool_progress(&v);
             Ok(vec![LlmEvent::Tool(tool, detail)])
         }
@@ -291,6 +296,8 @@ mod tests {
         let body = concat!(
             "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"plan\"}}]}\n\n",
             "event: hermes.tool.progress\ndata: {\"tool\":\"web_search\",\"preview\":\"rust sse\"}\n\n",
+            // Real Hermes also announces completion; that must not add a step.
+            "event: hermes.tool.progress\ndata: {\"tool\":\"web_search\",\"status\":\"completed\"}\n\n",
             ": keepalive\n\n",
             "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n",
             "data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\n",

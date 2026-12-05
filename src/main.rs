@@ -6,6 +6,8 @@
 //! gumshoe hash-password                # read a password on stdin, print argon2 hash
 //! gumshoe gen-token                    # print a random secret (MCP / gateway tokens)
 //! gumshoe check-config --config FILE   # validate a config file
+//! gumshoe doctor [--quick]             # end-to-end health check of a deployment
+//! gumshoe init-config --model-url URL --model NAME [...]   # write/update the config
 //! ```
 
 use std::io::{BufRead, IsTerminal, Write};
@@ -49,6 +51,46 @@ enum Command {
         #[arg(long, env = "GUMSHOE_CONFIG", default_value = "/data/gumshoe.toml")]
         config: PathBuf,
     },
+    /// Write the config file (from the bundled example) or update an existing
+    /// one with the given model/URL settings. Used by install.sh.
+    InitConfig {
+        #[arg(long, env = "GUMSHOE_CONFIG", default_value = "/data/gumshoe.toml")]
+        config: PathBuf,
+        /// OpenAI-compatible base URL INCLUDING /v1, as seen from containers,
+        /// e.g. http://host.containers.internal:8081/v1
+        #[arg(long)]
+        model_url: Option<String>,
+        /// Model name to request from that endpoint.
+        #[arg(long)]
+        model: Option<String>,
+        /// Name of the env var holding the endpoint's API key (cloud providers).
+        #[arg(long)]
+        model_api_key_env: Option<String>,
+        /// The endpoint runs on your own hardware (allowed in local-only incognito).
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        model_local: bool,
+        /// Model context window in tokens (passed to Hermes).
+        #[arg(long)]
+        context_length: Option<u32>,
+        /// Public URL behind your reverse proxy, e.g. https://search.example.com
+        #[arg(long)]
+        public_url: Option<String>,
+        /// Mode the search page opens in: results, quick, deep or agent.
+        #[arg(long)]
+        default_mode: Option<String>,
+        /// Login: password (hash from GUMSHOE_PASSWORD_HASH), proxy or none.
+        #[arg(long)]
+        auth: Option<String>,
+    },
+    /// Check a deployment end to end: engines, model, Hermes and its MCP
+    /// connection. Run inside the container: `podman exec gumshoe gumshoe doctor`.
+    Doctor {
+        #[arg(long, env = "GUMSHOE_CONFIG", default_value = "/data/gumshoe.toml")]
+        config: PathBuf,
+        /// Skip the model and agent round trips (fast, no tokens used).
+        #[arg(long)]
+        quick: bool,
+    },
 }
 
 const EXAMPLE_CONFIG: &str = include_str!("../gumshoe.example.toml");
@@ -79,6 +121,47 @@ async fn main() -> anyhow::Result<()> {
             println!("{}", auth::random_token());
             Ok(())
         }
+        Command::InitConfig {
+            config,
+            model_url,
+            model,
+            model_api_key_env,
+            model_local,
+            context_length,
+            public_url,
+            default_mode,
+            auth,
+        } => {
+            let mut cfg =
+                if config.exists() { Config::load(&config)? } else { toml::from_str::<Config>(EXAMPLE_CONFIG)? };
+            init_config(
+                &mut cfg,
+                model_url,
+                model,
+                model_api_key_env,
+                model_local,
+                context_length,
+                public_url,
+                default_mode,
+            )?;
+            if let Some(a) = auth {
+                cfg.auth.mode = serde_json::from_value(serde_json::Value::String(a.clone()))
+                    .map_err(|_| anyhow::anyhow!("--auth must be password, proxy or none (got {a})"))?;
+            }
+            if let Some(parent) = config.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            cfg.save(&config)?;
+            println!("wrote {}", config.display());
+            Ok(())
+        }
+        Command::Doctor { config, quick } => {
+            let cfg = Config::load(&config)?;
+            // In-memory store: the doctor never touches history.
+            let state = AppState::build(cfg, None, false, true)?;
+            let ok = gumshoe::doctor::print(&gumshoe::doctor::run(&state, !quick).await);
+            std::process::exit(if ok { 0 } else { 1 });
+        }
         Command::CheckConfig { config } => {
             let cfg = Config::load(&config)?;
             println!(
@@ -93,6 +176,63 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+/// Apply `init-config` flags to a config: the first provider becomes the
+/// given model, the managed Hermes instances use it, and its host is allowed
+/// through the incognito gateway directly (local inference never goes out
+/// through a VPN).
+#[allow(clippy::too_many_arguments)]
+fn init_config(
+    cfg: &mut Config,
+    model_url: Option<String>,
+    model: Option<String>,
+    model_api_key_env: Option<String>,
+    model_local: bool,
+    context_length: Option<u32>,
+    public_url: Option<String>,
+    default_mode: Option<String>,
+) -> anyhow::Result<()> {
+    if model_url.is_some() || model.is_some() {
+        if cfg.providers.is_empty() {
+            anyhow::bail!("config has no [[providers]] entry to update");
+        }
+        let p = &mut cfg.providers[0];
+        if let Some(u) = model_url {
+            let parsed = url::Url::parse(&u).map_err(|e| anyhow::anyhow!("--model-url: {e}"))?;
+            p.base_url = u.trim_end_matches('/').to_string();
+            if model_local && let (Some(host), Some(port)) = (parsed.host_str(), parsed.port_or_known_default()) {
+                let hp = format!("{host}:{port}");
+                cfg.gateway.direct_hosts = vec![hp];
+            }
+        }
+        if let Some(m) = model {
+            p.model = m;
+        }
+        if let Some(env) = model_api_key_env {
+            p.api_key_env = Some(env);
+            p.api_key = None;
+        }
+        p.local = model_local;
+        cfg.ai.default_provider = Some(p.name.clone());
+        let name = p.name.clone();
+        for h in &mut cfg.hermes {
+            if let Some(m) = h.managed.as_mut() {
+                m.provider = Some(name.clone());
+                if context_length.is_some() {
+                    m.context_length = context_length;
+                }
+            }
+        }
+    }
+    if let Some(u) = public_url {
+        cfg.server.public_url = Some(u);
+    }
+    if let Some(m) = default_mode {
+        cfg.ui.default_mode = serde_json::from_value(serde_json::Value::String(m.clone()))
+            .map_err(|_| anyhow::anyhow!("--default-mode must be results, quick, deep or agent (got {m})"))?;
+    }
+    cfg.validate()
 }
 
 async fn serve(config_path: PathBuf, bind: Option<String>, demo: bool) -> anyhow::Result<()> {

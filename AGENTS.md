@@ -11,6 +11,8 @@ cargo fmt --check                            # rustfmt.toml: max_width 120
 cargo run -- serve --demo --bind 127.0.0.1:8080   # UI with mock backends
 ```
 
+Hermes integration was verified against a real Hermes Agent gateway: install hermes-agent from source (Python 3.14, extra `mcp`), run `hermes gateway run` with `API_SERVER_KEY`, point a `[[hermes]]` entry with `managed = {...}` at it, then `gumshoe doctor`.
+
 Optional: `GUMSHOE_TEST_WIREPROXY=/path/to/wireproxy cargo test real_wireproxy` validates generated configs against the real binary. Some wireproxy tests use `python3` as a fake binary and skip if it is missing.
 
 ## Request flow
@@ -32,7 +34,8 @@ ephemeral Hermes ─HTTP(S)_PROXY─► egress/gateway.rs (open only while an in
 
 | Path | Responsibility |
 |---|---|
-| `src/main.rs` | CLI: `serve`, `hash-password`, `gen-token`, `check-config`; starts the gateway listener |
+| `src/main.rs` | CLI: `serve`, `init-config`, `doctor`, `hash-password`, `gen-token`, `check-config`; starts the gateway listener |
+| `src/doctor.rs` | `gumshoe doctor`: end-to-end checks (engines, model, Hermes API, agent → MCP round trip) |
 | `src/config.rs` | Every setting, defaults, validation, secret redaction for the browser |
 | `src/state.rs` | `AppState` (shared): config snapshotting, settings updates |
 | `src/policy.rs` | **Request → Plan. Incognito rules R1–R5.** Pure function, heavily tested |
@@ -41,7 +44,7 @@ ephemeral Hermes ─HTTP(S)_PROXY─► egress/gateway.rs (open only while an in
 | `src/ai/fetch.rs` | Page fetching + **SSRF guard** |
 | `src/search/` | Engines (`duckduckgo`, `searxng`, `brave`, `mock`) and RRF merging |
 | `src/llm/` | OpenAI-compatible client, SSE parser, `<think>` filter, demo mock model |
-| `src/hermes/` | Agent runs, SOUL.md storage/sync, container restart (wipe) |
+| `src/hermes/` | Agent runs, SOUL.md storage/sync, container restart (wipe); `managed.rs` generates the bundled Hermes containers' `config.yaml` |
 | `src/egress/` | Routes, reqwest clients, wireproxy supervisor, WireGuard config sanitiser, incognito gateway |
 | `src/mcp.rs` | MCP server (Streamable HTTP, JSON responses) |
 | `src/store.rs` | SQLite history + saved answers (normal mode only) |
@@ -49,7 +52,8 @@ ephemeral Hermes ─HTTP(S)_PROXY─► egress/gateway.rs (open only while an in
 | `src/web/` | Router, security headers, pages, JSON API; `assets/` is the whole UI (no build step) |
 | `hermes/SOUL.md` | Bundled search persona (compiled into the binary) |
 | `hermes/skills/gumshoe-setup/` | Hermes skill: deploy/configure runbook |
-| `deploy/` | Containerfile companions: compose, Quadlet, reverse proxies, Hermes configs |
+| `install.sh`, `INSTALL.md` | One-command install + agent-readable instructions |
+| `deploy/` | compose (Gumshoe + two isolated Hermes), Quadlet, reverse proxies, MCP snippet for other Hermes |
 
 ## Invariants (do not break; each has tests)
 
@@ -62,7 +66,8 @@ Privacy (see `docs/PRIVACY.md` for the user-facing version):
 5. SOCKS uses `socks5h` (remote DNS). Don't resolve hostnames locally on tunnelled routes (see `ai/fetch.rs::guard_url`).
 6. Every fetch of a model/agent-chosen URL goes through `guard_url` per redirect hop.
 7. The gateway is closed unless a `Lease` exists; leases are exclusive; it refuses to start without a token.
-8. The UI never stores queries/answers in Web Storage and never puts incognito queries in URLs (`app.js`, grep `PRIVACY`).
+8. The UI never stores queries/answers in Web Storage (only the theme choice) and never puts incognito queries in URLs (`app.js`, grep `PRIVACY`).
+13. Managed Hermes configs keep Hermes's own web/browser/terminal/file/code toolsets disabled and `tool_search` off (`hermes/managed.rs::DISABLED_TOOLSETS`); otherwise the agent bypasses Gumshoe (and the tunnel) or never sees the MCP tools.
 9. Secrets never reach the browser: `/api/settings` returns `Config::redacted()`; `restore_secrets` maps placeholders back.
 
 Security:

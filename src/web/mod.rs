@@ -23,6 +23,7 @@ use crate::state::SharedState;
 
 const INDEX_HTML: &str = include_str!("assets/index.html");
 const APP_JS: &str = include_str!("assets/app.js");
+const THEME_JS: &str = include_str!("assets/theme.js");
 const STYLE_CSS: &str = include_str!("assets/style.css");
 const LOGO_SVG: &str = include_str!("assets/logo.svg");
 const LOGIN_HTML: &str = include_str!("assets/login.html");
@@ -100,6 +101,7 @@ async fn index() -> Html<&'static str> {
 async fn asset(Path(file): Path<String>) -> Response {
     let (body, ctype) = match file.as_str() {
         "app.js" => (APP_JS, "text/javascript; charset=utf-8"),
+        "theme.js" => (THEME_JS, "text/javascript; charset=utf-8"),
         "style.css" => (STYLE_CSS, "text/css; charset=utf-8"),
         "logo.svg" => (LOGO_SVG, "image/svg+xml"),
         _ => return StatusCode::NOT_FOUND.into_response(),

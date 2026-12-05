@@ -2,5 +2,5 @@
 # The incognito Hermes lives only here, so its only way out is Gumshoe's
 # egress gateway (which forwards through the chosen tunnel, or refuses).
 [Network]
-NetworkName=gumshoe-incognito
+NetworkName=gumshoe-private
 Internal=true

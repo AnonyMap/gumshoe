@@ -1,21 +1,34 @@
-# Gumshoe stack for Podman (`podman compose`) or Docker (`docker compose`).
+# Gumshoe stack. Use ../install.sh to set it up; it creates .env and
+# data/gumshoe.toml, builds the image, starts this file and runs the checks.
 #
-#   cd deploy
-#   ./setup.sh                      # creates dirs, .env with random tokens, configs
-#   podman compose up -d --build    # Gumshoe only
-#   podman compose --profile searxng --profile hermes --profile incognito up -d --build
+# Services
+#   gumshoe                    web UI, API, MCP endpoint, incognito gateway
+#   gumshoe-hermes             Gumshoe's own Hermes Agent (Agent mode)
+#   gumshoe-hermes-incognito   throwaway Hermes for incognito agent searches
+#   searxng (profile)          optional private SearXNG engine
 #
-# Profiles (opt-in services):
-#   searxng   – a private SearXNG instance as an extra engine
-#   hermes    – Gumshoe's own Hermes Agent (Agent mode, normal searches)
-#   incognito – a throwaway Hermes for incognito agent searches: tmpfs home,
-#               memory off, NO direct internet (internal network); all of its
-#               traffic goes through Gumshoe's gateway and your chosen tunnel.
+# Isolation from any other Hermes on this machine: the two Hermes containers
+# have their own names, their own home (a named volume / RAM), their own
+# networks and API keys, and publish NO ports on the host — so they cannot
+# clash with a Hermes you already run, and nothing outside this stack can
+# reach them. Gumshoe writes their config (data/hermes-seed*/); they copy it in
+# on every start.
 #
-# The `:Z` / `:z` suffixes set SELinux labels (Fedora). Docker ignores them on
-# non-SELinux hosts.
+# `:z` = shared SELinux label (Fedora): the Hermes containers read Gumshoe's
+# seed directories. Docker ignores it on non-SELinux hosts.
 
 name: gumshoe
+
+x-hermes: &hermes
+  image: docker.io/nousresearch/hermes-agent:${HERMES_IMAGE_TAG:-latest}
+  restart: unless-stopped
+  # Keep the image's ENTRYPOINT (s6 /init). The command runs as the hermes
+  # user after the image's bootstrap: copy Gumshoe's generated config in,
+  # then start the gateway (which serves the OpenAI-compatible API on 8642).
+  command: ["sh", "-c", "cp /seed/config.yaml /opt/data/config.yaml && cp /seed/SOUL.md /opt/data/SOUL.md && exec hermes gateway run"]
+  depends_on: [gumshoe]
+  extra_hosts:
+    - "host.containers.internal:host-gateway"
 
 services:
   gumshoe:
@@ -27,22 +40,54 @@ services:
     restart: unless-stopped
     env_file: .env
     volumes:
-      - ./data:/data:Z
-      # SOUL.md files Gumshoe writes for the Hermes containers (soul_mode=file).
-      - ./hermes-soul:/hermes-soul:z
-      - ./hermes-soul-incognito:/hermes-soul-incognito:z
-      # Optional: let Gumshoe restart (wipe) the incognito Hermes after each
-      # run. Root-equivalent access to the container engine — read
-      # docs/HERMES.md first. Rootless Podman socket shown:
+      - ./data:/data:z
+      # Optional: wipe the incognito Hermes after every run (docs/HERMES.md).
       # - ${XDG_RUNTIME_DIR}/podman/podman.sock:/run/podman/podman.sock
     ports:
-      # Bind to loopback; your reverse proxy on the host forwards to it.
-      # Use "8080:8080" instead to reach it from the LAN directly.
-      - "127.0.0.1:8080:8080"
+      # Loopback by default: put a reverse proxy in front (docs/DEPLOY.md).
+      - "${GUMSHOE_LISTEN:-127.0.0.1}:${GUMSHOE_PORT:-8080}:8080"
     extra_hosts:
       # Podman provides host.containers.internal itself; Docker needs this.
       - "host.containers.internal:host-gateway"
-    networks: [frontend, incognito]
+    networks: [gumshoe, gumshoe-private]
+
+  gumshoe-hermes:
+    <<: *hermes
+    container_name: gumshoe-hermes
+    environment:
+      - API_SERVER_KEY=${HERMES_API_KEY}
+      - API_SERVER_HOST=0.0.0.0
+      - GUMSHOE_MCP_TOKEN=${GUMSHOE_MCP_TOKEN}
+    volumes:
+      - gumshoe-hermes-home:/opt/data
+      - ./data/hermes-seed:/seed:ro,z
+    networks: [gumshoe]
+    # To talk to this Hermes from the host (other frontends), uncomment:
+    # ports: ["127.0.0.1:8650:8642"]
+
+  gumshoe-hermes-incognito:
+    <<: *hermes
+    container_name: gumshoe-hermes-incognito
+    # HERMES_HOME in RAM: a restart erases every session, memory and log.
+    tmpfs:
+      - /opt/data:rw,size=512m,mode=1777
+    environment:
+      - API_SERVER_KEY=${HERMES_INCOGNITO_API_KEY}
+      - API_SERVER_HOST=0.0.0.0
+      - GUMSHOE_MCP_INCOGNITO_TOKEN=${GUMSHOE_MCP_INCOGNITO_TOKEN}
+      # Every HTTP(S) request goes to Gumshoe's gateway, which forwards it
+      # through the tunnel of the running incognito search (local model hosts
+      # directly) — or refuses it.
+      - HTTP_PROXY=http://hermes:${GUMSHOE_GATEWAY_TOKEN}@gumshoe:8089
+      - HTTPS_PROXY=http://hermes:${GUMSHOE_GATEWAY_TOKEN}@gumshoe:8089
+      - http_proxy=http://hermes:${GUMSHOE_GATEWAY_TOKEN}@gumshoe:8089
+      - https_proxy=http://hermes:${GUMSHOE_GATEWAY_TOKEN}@gumshoe:8089
+      - NO_PROXY=gumshoe,localhost,127.0.0.1
+      - no_proxy=gumshoe,localhost,127.0.0.1
+    volumes:
+      - ./data/hermes-seed-incognito:/seed:ro,z
+    # Internal network only: no route anywhere except Gumshoe.
+    networks: [gumshoe-private]
 
   searxng:
     profiles: [searxng]
@@ -52,59 +97,13 @@ services:
     environment:
       - SEARXNG_SECRET=${SEARXNG_SECRET}
     volumes:
-      - ./searxng:/etc/searxng:Z
-    networks: [frontend]
-
-  hermes:
-    profiles: [hermes]
-    image: docker.io/nousresearch/hermes-agent:latest
-    container_name: gumshoe-hermes
-    restart: unless-stopped
-    command: gateway run
-    environment:
-      - API_SERVER_ENABLED=true
-      - API_SERVER_HOST=0.0.0.0
-      - API_SERVER_KEY=${HERMES_API_KEY}
-      - GUMSHOE_MCP_TOKEN=${GUMSHOE_MCP_TOKEN}
-    volumes:
-      - ./hermes-data:/opt/data:Z
-      # Gumshoe-managed SOUL.md (single-file mount; Gumshoe rewrites in place).
-      - ./hermes-soul/SOUL.md:/opt/data/SOUL.md:z
-    extra_hosts:
-      - "host.containers.internal:host-gateway"
-    networks: [frontend]
-
-  hermes-incognito:
-    profiles: [incognito]
-    image: docker.io/nousresearch/hermes-agent:latest
-    container_name: gumshoe-hermes-incognito
-    restart: unless-stopped
-    command: gateway run
-    # HERMES_HOME lives in RAM: a restart erases every session, memory and log.
-    tmpfs:
-      - /opt/data:rw,size=512m,mode=1777
-    environment:
-      - API_SERVER_ENABLED=true
-      - API_SERVER_HOST=0.0.0.0
-      - API_SERVER_KEY=${HERMES_INCOGNITO_API_KEY}
-      - HERMES_SKIP_CONFIG_MIGRATION=1
-      - GUMSHOE_MCP_INCOGNITO_TOKEN=${GUMSHOE_MCP_INCOGNITO_TOKEN}
-      # Every HTTP(S) request goes to Gumshoe's gateway, which forwards it
-      # through the tunnel of the running incognito search — or refuses it.
-      - HTTP_PROXY=http://hermes:${GUMSHOE_GATEWAY_TOKEN}@gumshoe:8089
-      - HTTPS_PROXY=http://hermes:${GUMSHOE_GATEWAY_TOKEN}@gumshoe:8089
-      - http_proxy=http://hermes:${GUMSHOE_GATEWAY_TOKEN}@gumshoe:8089
-      - https_proxy=http://hermes:${GUMSHOE_GATEWAY_TOKEN}@gumshoe:8089
-      - NO_PROXY=gumshoe,localhost,127.0.0.1
-      - no_proxy=gumshoe,localhost,127.0.0.1
-    volumes:
-      # Read-only config and the Gumshoe-managed SOUL, layered over the tmpfs.
-      - ./hermes-incognito/config.yaml:/opt/data/config.yaml:ro,z
-      - ./hermes-soul-incognito/SOUL.md:/opt/data/SOUL.md:z
-    # Internal network only: no route to the internet except via the gateway.
-    networks: [incognito]
+      - ./searxng:/etc/searxng:z
+    networks: [gumshoe]
 
 networks:
-  frontend: {}
-  incognito:
+  gumshoe: {}
+  gumshoe-private:
     internal: true
+
+volumes:
+  gumshoe-hermes-home: {}
