@@ -86,6 +86,11 @@ jobs:
           grep -q '"text":"ANSWER "' agent.txt   # streamed word by word; Hermes prefixes the first word with newlines
       - name: Quick answers come from Gumshoe's Hermes by default
         run: |
+          # DuckDuckGo often shows CI runners a bot check; Quick needs results
+          # to answer from, so add the built-in mock engine for these steps.
+          curl -fsS localhost:8080/api/settings > settings.json
+          python3 -c "import json; s=json.load(open('settings.json')); s['engines'].append({'name':'ci-mock','kind':'mock','enabled':True,'weight':1.0}); json.dump(s,open('settings.json','w'))"
+          curl -fsS -X PUT -H 'X-Gumshoe: 1' -H 'Content-Type: application/json' --data @settings.json localhost:8080/api/settings
           ask() { curl -fsS -N -X POST -H 'X-Gumshoe: 1' -H 'Content-Type: application/json' \
             -d "{\"query\":\"ci quick\",\"mode\":\"quick\",\"incognito\":$1}" localhost:8080/api/answer; }
           ask false | tee quick.txt
