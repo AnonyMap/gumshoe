@@ -92,9 +92,12 @@ doctor() {
   # Hermes needs a little time after start (and longer on first boot, while
   # its image initialises); its MCP connection comes up a few seconds later.
   step "Waiting for the Hermes containers"
-  local i
+  local i out
   for i in $(seq 1 36); do
-    if ! $ENGINE exec gumshoe gumshoe doctor --quick 2>/dev/null | grep -qE '^FAIL +hermes .* API'; then break; fi
+    # Capture first: with `set -o pipefail` the doctor's non-zero exit would
+    # otherwise make the whole test "succeed" and end the wait immediately.
+    out="$($ENGINE exec gumshoe gumshoe doctor --quick 2>/dev/null || true)"
+    if [[ -n "$out" ]] && ! grep -qE '^FAIL +hermes .* API' <<<"$out"; then break; fi
     sleep 5
   done
   sleep 10  # let Hermes finish connecting to Gumshoe's MCP endpoint
@@ -207,7 +210,10 @@ args=()
 [[ -n "$DEFAULT_MODE" ]] && args+=(--default-mode "$DEFAULT_MODE")
 [[ $NO_PASSWORD == 1 ]] && args+=(--auth none)
 [[ $NO_PASSWORD == 0 && -n "$PASSWORD" ]] && args+=(--auth password)
-run_gumshoe init-config "${args[@]}"
+key_env=()
+[[ -n "$MODEL_KEY" ]] && key_env=(-e "MODEL_API_KEY=$MODEL_KEY")
+# init-config also writes data/hermes-seed*/ (the Hermes containers mount them).
+$ENGINE run --rm "${key_env[@]}" -v "$DEPLOY/data:/data:z" "$IMAGE" init-config "${args[@]}"
 if [[ $SEARXNG == 1 ]]; then
   mkdir -p "$DEPLOY/searxng"
   [[ -f "$DEPLOY/searxng/settings.yml" ]] || cp "$DEPLOY/searxng.settings.yml" "$DEPLOY/searxng/settings.yml"

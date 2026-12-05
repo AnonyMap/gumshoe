@@ -153,6 +153,17 @@ async fn main() -> anyhow::Result<()> {
             }
             cfg.save(&config)?;
             println!("wrote {}", config.display());
+            // Write the bundled Hermes containers' config now, so their seed
+            // directories exist (owned by us) before compose starts them.
+            // Otherwise Docker would create the bind-mount sources as root
+            // (and Podman would refuse to start the containers).
+            for r in gumshoe::hermes::managed::write_seeds(&cfg) {
+                if r.ok {
+                    println!("wrote Hermes config for {}", r.instance);
+                } else {
+                    eprintln!("warning: {}: {}", r.instance, r.message);
+                }
+            }
             Ok(())
         }
         Command::Doctor { config, quick } => {
