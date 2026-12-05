@@ -60,6 +60,13 @@ jobs:
             --model-url http://host.containers.internal:8081/v1 --model mock-model || true
       - name: Doctor must show the whole agent chain working
         run: |
+          # Give both Hermes gateways time to boot (first start initialises the image).
+          for i in $(seq 1 60); do
+            out="$(docker exec gumshoe gumshoe doctor --quick 2>/dev/null || true)"
+            grep -qE '^FAIL +hermes .* API' <<<"$out" || break
+            sleep 5
+          done
+          sleep 15   # MCP connects a few seconds after the gateway
           docker exec gumshoe gumshoe doctor | tee doctor.txt || true
           ok=1
           for line in "PASS  model" \
