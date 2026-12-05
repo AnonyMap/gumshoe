@@ -1,12 +1,18 @@
 /*
  * Gumshoe UI styles.
  *
- * Design idea: two lighting conditions for one detective's desk.
- *   Day (normal mode)      – cool carbon-copy paper, navy typewriter ink.
- *   Night (incognito mode) – blue-black street at night under a sodium lamp.
- * Switching to incognito changes the whole page's light, so you can never
+ * Design idea: one detective's desk under four kinds of light.
+ *   Normal, light  – cool carbon-copy paper, navy typewriter ink.
+ *   Normal, dark   – the same desk at night, blue-black with ink-blue accents.
+ *   Incognito      – violet: lavender paper by day, deep plum by night.
+ * Switching to incognito changes the whole page's colour, so you can never
  * mistake which mode you are in. That switch is the one bold move; everything
  * else stays quiet.
+ *
+ * Theme selection (no JavaScript needed for "Auto", so there is no flash):
+ *   <html data-theme="light|dark">  set by the theme button; absent = follow the OS
+ *   <html data-mode="incognito">    set while incognito is on
+ * Specificity is arranged so incognito rules (later, more specific) win.
  *
  * No web fonts are loaded (privacy: no third-party requests, and the CSP only
  * allows 'self'). Type uses deliberate system stacks: a book serif for
@@ -14,6 +20,7 @@
  */
 
 :root {
+  /* Normal, light */
   --paper: #eef1f3;
   --surface: #f8fafb;
   --ink: #1c2433;
@@ -25,6 +32,7 @@
   --warn-ink: #6b4a06;
   --danger: #a33a3a;
   --ok: #2d7a4f;
+  --shadow: rgba(16, 24, 40, 0.18);
 
   --serif: "Charter", "Bitstream Charter", "Iowan Old Style", "Noto Serif", "Source Serif Pro", Georgia, serif;
   --sans: system-ui, -apple-system, "Segoe UI", "Noto Sans", "Cantarell", sans-serif;
@@ -36,24 +44,44 @@
   --s1: 1.2rem;
   --s2: 1.44rem;
   --s3: 1.728rem;
+  --s4: 2.488rem;
 
   --radius: 6px;
   color-scheme: light;
 }
 
-:root[data-light="night"] {
-  --paper: #121829;
-  --surface: #1a2238;
-  --ink: #e4e7ee;
-  --muted: #9aa3b8;
-  --rule: #2c3654;
-  --accent: #f0a93b;      /* sodium streetlamp */
-  --accent-ink: #1b1405;
-  --warn-bg: #2e2716;
-  --warn-ink: #f3d08b;
-  --danger: #ff8a7a;
-  --ok: #7fd3a0;
-  color-scheme: dark;
+/* Normal, dark: explicit choice, or "Auto" on a dark OS. */
+:root[data-theme="dark"] {
+  --paper: #11161f; --surface: #1a212d; --ink: #e3e7ee; --muted: #98a2b3; --rule: #2b3443;
+  --accent: #8db4ff; --accent-ink: #0d1526; --warn-bg: #2d2614; --warn-ink: #f0d18d;
+  --danger: #ff8f84; --ok: #7fd3a0; --shadow: rgba(0, 0, 0, 0.5); color-scheme: dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #11161f; --surface: #1a212d; --ink: #e3e7ee; --muted: #98a2b3; --rule: #2b3443;
+    --accent: #8db4ff; --accent-ink: #0d1526; --warn-bg: #2d2614; --warn-ink: #f0d18d;
+    --danger: #ff8f84; --ok: #7fd3a0; --shadow: rgba(0, 0, 0, 0.5); color-scheme: dark;
+  }
+}
+
+/* Incognito, light: lavender paper, violet ink. */
+:root[data-mode="incognito"] {
+  --paper: #f1ecfa; --surface: #fbf9fe; --ink: #271c3b; --muted: #6a5d82; --rule: #d8cdea;
+  --accent: #6a3fc0; --accent-ink: #ffffff; --warn-bg: #f6ead2; --warn-ink: #6b4a06;
+  --danger: #a33a5a; --ok: #2d7a4f; --shadow: rgba(50, 20, 90, 0.2); color-scheme: light;
+}
+/* Incognito, dark: deep plum. */
+:root[data-mode="incognito"][data-theme="dark"] {
+  --paper: #150f24; --surface: #201836; --ink: #ece5f8; --muted: #a99cc4; --rule: #382c57;
+  --accent: #b996ff; --accent-ink: #1a0f2e; --warn-bg: #2e2440; --warn-ink: #e8d4a8;
+  --danger: #ff8fa8; --ok: #8fdcb0; --shadow: rgba(0, 0, 0, 0.55); color-scheme: dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-mode="incognito"]:not([data-theme="light"]) {
+    --paper: #150f24; --surface: #201836; --ink: #ece5f8; --muted: #a99cc4; --rule: #382c57;
+    --accent: #b996ff; --accent-ink: #1a0f2e; --warn-bg: #2e2440; --warn-ink: #e8d4a8;
+    --danger: #ff8fa8; --ok: #8fdcb0; --shadow: rgba(0, 0, 0, 0.55); color-scheme: dark;
+  }
 }
 
 * { box-sizing: border-box; }
@@ -95,17 +123,21 @@ button, input, select, textarea { font: inherit; color: inherit; }
   text-decoration: none; color: var(--ink);
   font-family: var(--serif); font-size: var(--s2); font-style: italic; letter-spacing: -0.01em;
 }
-.brand img { width: 34px; height: 34px; }
-:root[data-light="night"] .brand img { filter: invert(1) hue-rotate(180deg); }
+/* The logo is inline SVG drawn in currentColor + accent, so it follows the theme. */
+.brand svg, .brand img { width: 34px; height: 34px; color: var(--ink); }
+.brand svg .band { fill: var(--accent); }
+.brand svg .lens { fill: var(--paper); stroke: currentColor; }
 
 .search-form { display: flex; gap: 0.5rem; min-width: 0; }
 .search-form input[type="search"] {
   flex: 1; min-width: 0;
-  padding: 0.6rem 0.85rem;
-  border: 1px solid var(--rule); border-radius: var(--radius);
+  padding: 0.7rem 1rem;
+  border: 1.5px solid var(--rule); border-radius: 10px;
   background: var(--surface);
   font-size: var(--s1);
+  box-shadow: 0 1px 2px var(--shadow);
 }
+.search-form .btn-primary { border-radius: 10px; padding-inline: 1.25rem; }
 .search-form input[type="search"]:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent); }
 
 .btn {
@@ -164,7 +196,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   border-bottom: 1px solid var(--rule);
   color: var(--muted); font-size: var(--s-1);
 }
-:root[data-light="night"] .night-banner { display: block; }
+:root[data-mode="incognito"] .night-banner { display: block; }
 .night-banner strong { color: var(--accent); font-weight: 600; }
 
 .demo-banner {
@@ -200,6 +232,7 @@ main {
   max-width: 40rem;
   padding: 3rem 0;
 }
+.empty p { font-size: var(--s0); }
 .empty h1 { font-family: var(--serif); font-weight: 400; font-size: var(--s3); line-height: 1.2; margin: 0 0 0.75rem; }
 .empty p { color: var(--muted); margin: 0.4rem 0; }
 .empty kbd { font-family: var(--mono); font-size: 0.85em; border: 1px solid var(--rule); border-radius: 4px; padding: 0 0.3em; }
@@ -361,3 +394,41 @@ main.login { display: block; max-width: 24rem; margin: 12vh auto; padding: 0 1.2
 textarea.code.short { min-height: 9rem; }
 .drawer h3 { font-size: var(--s0); margin: 1.75rem 0 0.5rem; }
 input.filter { flex: 1; min-width: 12rem; padding: 0.4rem 0.6rem; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--surface); }
+
+/* ── Home view: the search box is the page ───────────────────────────── */
+/* body[data-view="home"] before the first search; "results" after. */
+[data-view="home"] .top {
+  grid-template-columns: 1fr;
+  justify-items: center;
+  padding-top: clamp(4rem, 16vh, 9rem);
+  border-bottom: 0;
+  position: relative;
+}
+[data-view="home"] .brand { font-size: var(--s4); gap: 0.75rem; }
+[data-view="home"] .brand svg { width: 64px; height: 64px; }
+[data-view="home"] .search-form { width: min(46rem, 100%); }
+[data-view="home"] .search-form input[type="search"] {
+  font-size: 1.4rem; padding: 1rem 1.4rem; border-radius: 999px;
+  box-shadow: 0 6px 24px -8px var(--shadow);
+}
+[data-view="home"] .search-form .btn-primary { border-radius: 999px; padding-inline: 1.6rem; font-size: var(--s1); }
+[data-view="home"] .top-actions { position: absolute; top: 0.75rem; right: clamp(1rem, 4vw, 2.5rem); }
+[data-view="home"] .controls { justify-content: center; border-bottom: 0; }
+[data-view="home"] .empty { text-align: center; margin: 0 auto; padding-top: 1rem; }
+[data-view="home"] main { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 640px) {
+  [data-view="home"] .top-actions { position: static; justify-content: center; }
+  [data-view="home"] .top-actions .btn { padding-inline: 0.45rem; }
+  [data-view="home"] .top { padding-top: 2rem; }
+  [data-view="home"] .search-form input[type="search"] { font-size: 1.15rem; padding: 0.85rem 1.1rem; }
+  [data-view="home"] .search-form .btn-primary { padding-inline: 1.1rem; font-size: var(--s0); }
+}
+
+/* Theme button */
+.theme-btn { min-width: 4.5rem; }
+
+/* Click-off area behind the drawer. */
+.scrim {
+  position: fixed; inset: 0; z-index: 9;
+  background: rgba(10, 12, 24, 0.35);
+}

@@ -1,31 +1,32 @@
 # Quadlet units (Fedora, rootless Podman + systemd)
 
-Quadlet turns these files into systemd services, so the stack starts at boot
-and is managed with `systemctl --user`. It is the Fedora-native alternative to
-`podman compose`.
+An alternative to `podman compose`: systemd starts the stack at boot and
+you manage it with `systemctl --user`. The recommended path is still
+`./install.sh` (compose); use these if you prefer systemd units.
 
 ```sh
-# 1. Build the image and prepare files (from the repo root)
-podman build -t localhost/gumshoe:latest -f Containerfile .
-deploy/setup.sh
-mkdir -p ~/gumshoe && cp -r deploy/{.env,hermes.env,hermes-incognito.env,data,hermes-soul,hermes-soul-incognito,hermes-data,hermes-incognito,searxng} ~/gumshoe/
+# 1. Clone to ~/gumshoe and prepare everything without starting compose
+git clone https://github.com/AnonyMap/gumshoe ~/gumshoe && cd ~/gumshoe
+./install.sh --model-url http://host.containers.internal:8081/v1 --password '...' --no-start
 
-# 2. Install the units you want
+# 2. Env files for the Hermes containers (Quadlet cannot interpolate ${VARS})
+set -a; source deploy/.env; set +a
+umask 077
+printf 'API_SERVER_KEY=%s\nGUMSHOE_MCP_TOKEN=%s\n' "$HERMES_API_KEY" "$GUMSHOE_MCP_TOKEN" > deploy/hermes.env
+p="http://hermes:${GUMSHOE_GATEWAY_TOKEN}@gumshoe:8089"
+printf 'API_SERVER_KEY=%s\nGUMSHOE_MCP_INCOGNITO_TOKEN=%s\nHTTP_PROXY=%s\nHTTPS_PROXY=%s\nhttp_proxy=%s\nhttps_proxy=%s\n' \
+  "$HERMES_INCOGNITO_API_KEY" "$GUMSHOE_MCP_INCOGNITO_TOKEN" "$p" "$p" "$p" "$p" > deploy/hermes-incognito.env
+
+# 3. Install and start the units
 mkdir -p ~/.config/containers/systemd
-cp deploy/quadlet/gumshoe*.network deploy/quadlet/gumshoe.container ~/.config/containers/systemd/
-#   optional:
-cp deploy/quadlet/gumshoe-hermes.container deploy/quadlet/gumshoe-hermes-incognito.container \
-   deploy/quadlet/gumshoe-searxng.container ~/.config/containers/systemd/
-
-# 3. Start
+cp deploy/quadlet/*.network deploy/quadlet/*.container ~/.config/containers/systemd/
 systemctl --user daemon-reload
-systemctl --user start gumshoe gumshoe-hermes gumshoe-hermes-incognito gumshoe-searxng
+systemctl --user start gumshoe gumshoe-hermes gumshoe-hermes-incognito
+sudo loginctl enable-linger "$USER"   # keep running when logged out
 
-# Keep user services running when you are logged out:
-sudo loginctl enable-linger "$USER"
+# 4. Check
+podman exec gumshoe gumshoe doctor
 ```
 
-Logs: `journalctl --user -u gumshoe -f`.
-
-Paths assume everything lives in `~/gumshoe/` (`%h/gumshoe`). Adjust `Volume=`
-lines if you keep it elsewhere.
+Logs: `journalctl --user -u gumshoe -f`. Unit files assume the repository
+lives in `~/gumshoe`; adjust the `%h/gumshoe/...` paths otherwise.

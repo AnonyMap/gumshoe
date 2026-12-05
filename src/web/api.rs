@@ -47,6 +47,7 @@ pub async fn meta(State(st): State<SharedState>) -> Json<Value> {
         "incognito": c.incognito,
         "gateway_running": st.gateway.is_some(),
         "mcp_enabled": c.mcp.enabled,
+        "default_mode": c.ui.default_mode,
     }))
 }
 

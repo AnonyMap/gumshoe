@@ -165,6 +165,7 @@ mod tests {
             provider: None,
             seed_results: true,
             restart: None,
+            managed: None,
         });
         let s = SoulStore::new(dir.path());
         s.set("# new soul").unwrap();

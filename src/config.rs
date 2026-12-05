@@ -48,6 +48,7 @@ pub struct Config {
     pub tunnels: Vec<TunnelConfig>,
     pub gateway: GatewayConfig,
     pub mcp: McpConfig,
+    pub ui: UiConfig,
 }
 
 impl Default for Config {
@@ -75,6 +76,7 @@ impl Default for Config {
             tunnels: Vec::new(),
             gateway: GatewayConfig::default(),
             mcp: McpConfig::default(),
+            ui: UiConfig::default(),
         }
     }
 }
@@ -331,6 +333,48 @@ pub struct HermesConfig {
     /// in-memory state. Requires mounting a Docker/Podman API socket.
     #[serde(default)]
     pub restart: Option<RestartConfig>,
+    /// Set for the Hermes containers Gumshoe ships (deploy/compose.yaml).
+    /// Gumshoe then WRITES that instance's Hermes `config.yaml` (model,
+    /// tools, MCP connection) into `seed_dir`, which the container copies
+    /// into its home on every start. See `hermes::managed`.
+    #[serde(default)]
+    pub managed: Option<ManagedHermes>,
+}
+
+/// Settings for a Hermes instance whose configuration Gumshoe generates.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ManagedHermes {
+    /// Directory (inside the Gumshoe container) to write `config.yaml` and
+    /// `SOUL.md` into. Mounted read-only into the Hermes container at /seed.
+    pub seed_dir: PathBuf,
+    /// Which `[[providers]]` entry Hermes uses as its model. `None` = the
+    /// default provider (`ai.default_provider`, else the first one).
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// Gumshoe's MCP URL as seen from the Hermes container.
+    #[serde(default = "default_mcp_url")]
+    pub mcp_url: String,
+    /// Model context window in tokens; saves Hermes probing for it.
+    #[serde(default)]
+    pub context_length: Option<u32>,
+}
+
+pub(crate) fn default_mcp_url() -> String {
+    "http://gumshoe:8080/mcp".into()
+}
+
+/// Defaults for the web UI.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct UiConfig {
+    /// Mode selected when the page opens: results | quick | deep | agent.
+    pub default_mode: crate::policy::Mode,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self { default_mode: crate::policy::Mode::Quick }
+    }
 }
 
 /// Docker-compatible API socket + container name used to restart (wipe) an
@@ -582,6 +626,12 @@ impl Config {
             }
         }
         for h in &self.hermes {
+            if let Some(m) = &h.managed
+                && let Some(p) = &m.provider
+                && self.provider(p).is_none()
+            {
+                anyhow::bail!("hermes {:?}: managed.provider {p:?} is not a [[providers]] name", h.name);
+            }
             if h.soul_mode == SoulMode::File && h.soul_path.is_none() {
                 anyhow::bail!("hermes {:?}: soul_mode=file needs soul_path", h.name);
             }
@@ -718,6 +768,7 @@ impl Config {
             provider: None,
             seed_results: true,
             restart: None,
+            managed: None,
         }];
         c.agent.default_instance = Some("demo-hermes".into());
         c

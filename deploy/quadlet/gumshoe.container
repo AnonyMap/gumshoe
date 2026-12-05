@@ -5,19 +5,16 @@ After=network-online.target
 [Container]
 Image=localhost/gumshoe:latest
 ContainerName=gumshoe
-# Run as the image's uid 10001, mapped to your user, so files in ~/gumshoe
-# stay owned by you.
+# The image runs as uid 10001; map it to your user so ~/gumshoe/data stays yours.
 UserNS=keep-id:uid=10001,gid=10001
-EnvironmentFile=%h/gumshoe/.env
-Volume=%h/gumshoe/data:/data:Z
-Volume=%h/gumshoe/hermes-soul:/hermes-soul:z
-Volume=%h/gumshoe/hermes-soul-incognito:/hermes-soul-incognito:z
+EnvironmentFile=%h/gumshoe/deploy/.env
+Volume=%h/gumshoe/deploy/data:/data:z
 # Optional wipe-after-use of the incognito Hermes (see docs/HERMES.md):
 # Volume=%t/podman/podman.sock:/run/podman/podman.sock
 # SecurityLabelDisable=true
 PublishPort=127.0.0.1:8080:8080
 Network=gumshoe.network
-Network=gumshoe-incognito.network
+Network=gumshoe-private.network
 
 [Service]
 Restart=always

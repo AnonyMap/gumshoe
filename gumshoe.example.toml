@@ -25,6 +25,10 @@ password_hash_env = "GUMSHOE_PASSWORD_HASH"
 proxy_user_header = "Remote-User"
 session_ttl_hours = 168
 
+[ui]
+# Mode the search page opens in: results | quick | deep | agent
+default_mode = "quick"
+
 [history]
 # Normal-mode history + saved answers live in <data_dir>/gumshoe.db.
 # Incognito NEVER writes here, whatever this says.
@@ -87,39 +91,40 @@ summary_concurrency = 2  # one local GPU: keep this at 1-2
 request_timeout_secs = 180
 
 # ── Hermes Agent instances (Agent mode) ─────────────────────────────────────
+# The two Hermes containers in deploy/compose.yaml are "managed": Gumshoe
+# writes their Hermes config.yaml (model = the provider below, only Gumshoe's
+# search tools, no memory) into data/<seed_dir>/, and each container copies it
+# in when it starts. Restart a Hermes container after changing its model.
 
 [[hermes]]
-# Gumshoe's own Hermes container (compose profile "hermes").
-name = "hermes"
-base_url = "http://hermes:8642/v1"
+name = "gumshoe-hermes"
+base_url = "http://gumshoe-hermes:8642/v1"
 api_key_env = "HERMES_API_KEY"
-soul_mode = "file"                 # Gumshoe writes SOUL.md for this instance
-soul_path = "/hermes-soul/SOUL.md"
-seed_results = true
+soul_mode = "system"               # SOUL.md from Settings goes with every request
+managed = { seed_dir = "hermes-seed" }
+# managed = { seed_dir = "hermes-seed", provider = "local-llama", context_length = 32768 }
 
 [[hermes]]
-# Throwaway incognito instance (compose profile "incognito"): tmpfs home,
-# memory off, all traffic through the Gumshoe gateway below.
-name = "hermes-incognito"
-base_url = "http://hermes-incognito:8642/v1"
+# Throwaway instance for incognito agent searches: RAM-only home, no direct
+# internet; all its traffic goes through the [gateway] below.
+name = "gumshoe-hermes-incognito"
+base_url = "http://gumshoe-hermes-incognito:8642/v1"
 api_key_env = "HERMES_INCOGNITO_API_KEY"
 ephemeral = true
-soul_mode = "file"
-soul_path = "/hermes-soul-incognito/SOUL.md"
+soul_mode = "system"
+managed = { seed_dir = "hermes-seed-incognito" }
 # Optional wipe-after-use (needs the Podman/Docker socket mounted; see docs):
 # restart = { socket = "/run/podman/podman.sock", container = "gumshoe-hermes-incognito" }
 
-# An existing, shared Hermes elsewhere: inject SOUL as a system message.
+# Another Hermes you already run (not managed by Gumshoe): see docs/HERMES.md.
 # [[hermes]]
 # name = "home-hermes"
 # base_url = "http://192.168.1.20:8642/v1"
 # api_key_env = "HOME_HERMES_API_KEY"
 # soul_mode = "system"
-# model = "anthropic/claude-sonnet-4"   # optional override
-# provider = "openrouter"
 
 [agent]
-default_instance = "hermes"
+default_instance = "gumshoe-hermes"
 timeout_secs = 600
 
 [incognito]

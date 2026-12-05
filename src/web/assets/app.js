@@ -2,6 +2,7 @@
 //
 // Privacy rules this file follows (auditors: grep for "PRIVACY"):
 //   * Never writes queries or answers to localStorage/sessionStorage/cookies.
+//     The only thing kept in localStorage is the Light/Dark/Auto choice.
 //   * In incognito, never puts the query in the URL (no browser history entry,
 //     no reverse-proxy access-log line), and hides "Save answer".
 //   * All result links open with rel="noopener noreferrer".
@@ -162,13 +163,15 @@ function updatePickers() {
   const mode = currentMode();
   $('provider-pick').hidden = !(mode === 'quick' || mode === 'deep');
   $('instance-pick').hidden = mode !== 'agent';
+  $('mode-hint').textContent = MODE_HINTS[mode] || '';
 }
 
 /** Switch lighting and defaults. PRIVACY: the URL becomes /incognito with no
  *  query, and the page is cleared so earlier results don't linger on screen. */
 function setIncognito(on) {
   S.incognito = on;
-  document.documentElement.dataset.light = on ? 'night' : 'day';
+  if (on) document.documentElement.dataset.mode = 'incognito';
+  else delete document.documentElement.dataset.mode;
   $('incognito').checked = on;
   const m = S.meta;
   if (m) {
@@ -181,12 +184,40 @@ function setIncognito(on) {
     }
   }
   history.replaceState(null, '', on ? '/incognito' : '/');
+  goHome();
+  document.title = on ? 'Gumshoe (incognito)' : 'Gumshoe';
+}
+
+const MODE_HINTS = {
+  results: 'Results: links from all your search engines, merged.',
+  quick: 'Quick answer: a short answer from the top results, with numbered citations.',
+  deep: 'Deep dive: reads the top pages one by one, then writes a detailed answer.',
+  agent: 'Agent: hands the question to Hermes to research on its own.',
+};
+
+/** Back to the big centred search box with nothing on screen. */
+function goHome() {
+  if (S.controller) S.controller.abort();
   resetView();
   $('content').hidden = true;
   $('rail').hidden = true;
   $('empty').hidden = false;
   $('q').value = '';
-  document.title = on ? 'Gumshoe (incognito)' : 'Gumshoe';
+  document.body.dataset.view = 'home';
+  $('q').focus();
+}
+
+// Theme: Auto (follow the OS) → Light → Dark. Display preference only.
+const THEMES = ['auto', 'light', 'dark'];
+function currentTheme() {
+  return document.documentElement.dataset.theme || 'auto';
+}
+function applyTheme(t) {
+  if (t === 'auto') delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = t;
+  try { t === 'auto' ? localStorage.removeItem('gumshoe.theme') : localStorage.setItem('gumshoe.theme', t); } catch { /* fine */ }
+  $('theme-btn').textContent = t[0].toUpperCase() + t.slice(1);
+  $('theme-btn').title = `Theme: ${t} (click to change)`;
 }
 
 function fillSelect(select, items, selected) {
@@ -240,6 +271,7 @@ async function runSearch(query, mode) {
   resetView();
   S.current.query = query;
   S.current.mode = mode;
+  document.body.dataset.view = 'results';
   $('empty').hidden = true;
   $('content').hidden = false;
   $('rail').hidden = false;
@@ -431,6 +463,7 @@ async function copyAnswer() {
 function openDrawer(kind) {
   const d = $('drawer');
   S.lastFocus = document.activeElement;
+  $('scrim').hidden = false;
   d.hidden = false;
   requestAnimationFrame(() => (d.dataset.open = 'true'));
   const titles = { history: 'History', saved: 'Saved answers', settings: 'Settings' };
@@ -444,7 +477,9 @@ function openDrawer(kind) {
 
 function closeDrawer() {
   const d = $('drawer');
+  if (d.dataset.open !== 'true') return;
   d.dataset.open = 'false';
+  $('scrim').hidden = true;
   setTimeout(() => (d.hidden = true), 250);
   S.lastFocus?.focus();
 }
@@ -458,7 +493,7 @@ async function renderHistory(body) {
   const load = async () => {
     const items = await api(`/api/history?limit=200&q=${encodeURIComponent(filter.value)}`);
     list.replaceChildren(...(items.length ? items.map((h) => el('li', {},
-      el('button', { class: 'link', type: 'button', text: h.query, onclick: () => { closeDrawer(); $('q').value = h.query; selectMode(h.mode); runSearch(h.query, h.mode); } }),
+      el('button', { class: 'link', type: 'button', text: h.query, onclick: () => { closeDrawer(); $('q').value = h.query; runSearch(h.query, currentMode()); } }),
       el('span', { class: 'when', text: `${when(h.created_at)}, ${h.mode}` }),
       el('button', { class: 'btn btn-quiet btn-danger', type: 'button', text: 'Delete', 'aria-label': `Delete ${h.query}`,
         onclick: async () => { await api(`/api/history/${h.id}`, { method: 'DELETE' }); load(); } }),
@@ -497,6 +532,7 @@ async function showSaved(id) {
   resetView();
   S.current = { query: s.query, mode: s.mode, answer: s.answer, sources: s.sources, reasoning: '' };
   $('q').value = s.query;
+  document.body.dataset.view = 'results';
   $('empty').hidden = true;
   $('content').hidden = false;
   $('rail').hidden = false;
@@ -600,6 +636,16 @@ async function saveSettings() {
 const saveButton = () => el('div', { class: 'row' }, el('button', { class: 'btn btn-primary', type: 'button', text: 'Save settings', onclick: saveSettings }));
 
 const TABS = {
+  General: () => {
+    const sel = el('select', { onchange: (e) => (S.settings.ui.default_mode = e.target.value) },
+      ...Object.keys(MODE_HINTS).map((m) => el('option', { value: m, text: MODE_HINTS[m].split(':')[0] })));
+    sel.value = S.settings.ui.default_mode;
+    return el('div', {},
+      el('p', { class: 'form-help', text: 'The mode Gumshoe opens in, on every device. Changing the mode on the search page only lasts until you reload.' }),
+      el('label', { class: 'field' }, el('span', { text: 'Default mode' }), sel),
+      el('p', { class: 'form-help', text: 'Light, dark or automatic colours are set per browser with the theme button at the top right.' }),
+      saveButton());
+  },
   Engines: () => el('div', {},
     el('p', { class: 'form-help', text: 'Every enabled engine is queried for each search and the results are merged. A higher weight ranks that engine\'s results higher. SearXNG needs json enabled under search.formats.' }),
     listEditor(S.settings.engines, SCHEMAS.engines, () => ({ name: '', kind: 'searxng', enabled: true, weight: 1, base_url: 'http://searxng:8080' }), 'engine'),
@@ -670,7 +716,7 @@ async function renderSettings(body) {
     try { panel.replaceChildren(await TABS[name]()); } catch (e) { panel.replaceChildren(el('p', { class: 'notice error', text: e.message })); }
   };
   body.replaceChildren(el('div', { class: 'tabs', role: 'tablist' }, ...buttons), panel);
-  show('Engines');
+  show('General');
 }
 
 async function renderTunnels() {
@@ -798,6 +844,9 @@ async function reloadMeta() {
 async function init() {
   try { await reloadMeta(); } catch (e) { addNotice(e.message, true); return; }
   $('demo-banner').hidden = !S.meta.demo;
+  selectMode(S.meta.default_mode || 'quick'); // the configured default, every time
+  applyTheme(currentTheme());
+  $('theme-btn').addEventListener('click', () => applyTheme(THEMES[(THEMES.indexOf(currentTheme()) + 1) % THEMES.length]));
   const startIncognito = location.pathname === '/incognito';
   const params = new URLSearchParams(location.search);
   if (startIncognito) setIncognito(true);
@@ -814,9 +863,17 @@ async function init() {
   $('copy-btn').addEventListener('click', copyAnswer);
   document.querySelectorAll('[data-drawer]').forEach((b) => b.addEventListener('click', () => openDrawer(b.dataset.drawer)));
   $('drawer-close').addEventListener('click', closeDrawer);
+  $('scrim').addEventListener('click', closeDrawer); // click outside the panel closes it
+  $('brand').addEventListener('click', (e) => { e.preventDefault(); history.replaceState(null, '', S.incognito ? '/incognito' : '/'); goHome(); });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && $('drawer').dataset.open === 'true') closeDrawer();
-    if (e.key === '/' && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) { e.preventDefault(); $('q').focus(); }
+    if (e.key === 'Escape' && $('drawer').dataset.open === 'true') { closeDrawer(); return; }
+    // Type anywhere to search: a printable key outside any form field moves
+    // focus to the search box; the browser then types the key there.
+    const t = e.target;
+    const inField = t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName);
+    if (inField || e.ctrlKey || e.metaKey || e.altKey || $('drawer').dataset.open === 'true') return;
+    if (e.key === '/') { e.preventDefault(); $('q').focus(); $('q').select(); return; }
+    if (e.key.length === 1 || e.key === 'Backspace') $('q').focus();
   });
   window.addEventListener('popstate', () => {
     const q = new URLSearchParams(location.search).get('q');

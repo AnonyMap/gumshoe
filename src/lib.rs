@@ -1,6 +1,7 @@
 pub mod ai;
 pub mod auth;
 pub mod config;
+pub mod doctor;
 pub mod egress;
 pub mod hermes;
 pub mod llm;
