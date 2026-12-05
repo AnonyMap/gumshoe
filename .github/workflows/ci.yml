@@ -1,0 +1,35 @@
+name: CI
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --check
+      - name: Lint
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked
+
+  container:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t gumshoe:ci -f Containerfile .
+      - name: Smoke test
+        run: |
+          docker run -d --name g -p 8080:8080 gumshoe:ci serve --demo --bind 0.0.0.0:8080
+          for i in $(seq 1 20); do curl -fs localhost:8080/healthz && break; sleep 1; done
+          curl -fs -X POST -H 'X-Gumshoe: 1' -H 'Content-Type: application/json' \
+            -d '{"query":"test","mode":"quick"}' localhost:8080/api/answer | grep -q '"type":"done"'
+          docker exec g wireproxy --version

@@ -1,0 +1,6 @@
+# Internal network: members can reach each other but NOT the internet.
+# The incognito Hermes lives only here, so its only way out is Gumshoe's
+# egress gateway (which forwards through the chosen tunnel, or refuses).
+[Network]
+NetworkName=gumshoe-incognito
+Internal=true

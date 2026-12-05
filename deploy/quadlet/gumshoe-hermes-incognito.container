@@ -1,0 +1,26 @@
+[Unit]
+Description=Throwaway Hermes Agent for Gumshoe incognito searches
+After=gumshoe.service
+
+[Container]
+Image=docker.io/nousresearch/hermes-agent:latest
+ContainerName=gumshoe-hermes-incognito
+Exec=gateway run
+# HERMES_HOME in RAM: a restart erases every session, memory and log.
+Tmpfs=/opt/data:rw,size=512m,mode=1777
+Environment=API_SERVER_ENABLED=true API_SERVER_HOST=0.0.0.0 HERMES_SKIP_CONFIG_MIGRATION=1
+Environment=NO_PROXY=gumshoe,localhost,127.0.0.1 no_proxy=gumshoe,localhost,127.0.0.1
+EnvironmentFile=%h/gumshoe/.env
+# Quadlet cannot interpolate variables, so setup.sh writes the values this
+# container needs (HTTP(S)_PROXY with the gateway token, API_SERVER_KEY)
+# into hermes-incognito.env.
+EnvironmentFile=%h/gumshoe/hermes-incognito.env
+Volume=%h/gumshoe/hermes-incognito/config.yaml:/opt/data/config.yaml:ro,z
+Volume=%h/gumshoe/hermes-soul-incognito/SOUL.md:/opt/data/SOUL.md:z
+Network=gumshoe-incognito.network
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

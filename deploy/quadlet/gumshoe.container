@@ -1,0 +1,26 @@
+[Unit]
+Description=Gumshoe search
+After=network-online.target
+
+[Container]
+Image=localhost/gumshoe:latest
+ContainerName=gumshoe
+# Run as the image's uid 10001, mapped to your user, so files in ~/gumshoe
+# stay owned by you.
+UserNS=keep-id:uid=10001,gid=10001
+EnvironmentFile=%h/gumshoe/.env
+Volume=%h/gumshoe/data:/data:Z
+Volume=%h/gumshoe/hermes-soul:/hermes-soul:z
+Volume=%h/gumshoe/hermes-soul-incognito:/hermes-soul-incognito:z
+# Optional wipe-after-use of the incognito Hermes (see docs/HERMES.md):
+# Volume=%t/podman/podman.sock:/run/podman/podman.sock
+# SecurityLabelDisable=true
+PublishPort=127.0.0.1:8080:8080
+Network=gumshoe.network
+Network=gumshoe-incognito.network
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,3 @@
+# Network shared by Gumshoe, SearXNG and the regular Hermes.
+[Network]
+NetworkName=gumshoe

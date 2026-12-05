@@ -1,0 +1,85 @@
+# Guide for agents (and humans) auditing or editing Gumshoe
+
+Read this first. It maps the code, lists the invariants you must not break, and says how to check your work.
+
+## Build, test, lint
+
+```sh
+cargo test                                   # unit + integration tests (no network needed)
+cargo clippy --all-targets -- -D warnings    # must be clean
+cargo fmt --check                            # rustfmt.toml: max_width 120
+cargo run -- serve --demo --bind 127.0.0.1:8080   # UI with mock backends
+```
+
+Optional: `GUMSHOE_TEST_WIREPROXY=/path/to/wireproxy cargo test real_wireproxy` validates generated configs against the real binary. Some wireproxy tests use `python3` as a fake binary and skip if it is missing.
+
+## Request flow
+
+```
+browser ─POST /api/answer─► web/api.rs::answer
+                              │ policy::plan()        ← all incognito rules decided here
+                              ▼
+                            ai::run()                 ← streams AnswerEvent over SSE
+                              ├─ egress::EgressManager::route()   direct / socks / http / wireguard
+                              ├─ search::search_all()             engines in parallel → RRF merge
+                              ├─ quick / deep (ai/mod.rs)         llm::ChatEndpoint or llm::mock
+                              └─ hermes::run_agent()              Hermes API server, tool steps
+Hermes ─POST /mcp─► mcp.rs   (web_search, fetch_page; token decides normal vs incognito route)
+ephemeral Hermes ─HTTP(S)_PROXY─► egress/gateway.rs (open only while an incognito run holds a Lease)
+```
+
+## Module map
+
+| Path | Responsibility |
+|---|---|
+| `src/main.rs` | CLI: `serve`, `hash-password`, `gen-token`, `check-config`; starts the gateway listener |
+| `src/config.rs` | Every setting, defaults, validation, secret redaction for the browser |
+| `src/state.rs` | `AppState` (shared): config snapshotting, settings updates |
+| `src/policy.rs` | **Request → Plan. Incognito rules R1–R5.** Pure function, heavily tested |
+| `src/ai/mod.rs` | Answer pipeline and `AnswerEvent` (the SSE protocol) |
+| `src/ai/prompts.rs` | Every prompt sent to a model |
+| `src/ai/fetch.rs` | Page fetching + **SSRF guard** |
+| `src/search/` | Engines (`duckduckgo`, `searxng`, `brave`, `mock`) and RRF merging |
+| `src/llm/` | OpenAI-compatible client, SSE parser, `<think>` filter, demo mock model |
+| `src/hermes/` | Agent runs, SOUL.md storage/sync, container restart (wipe) |
+| `src/egress/` | Routes, reqwest clients, wireproxy supervisor, WireGuard config sanitiser, incognito gateway |
+| `src/mcp.rs` | MCP server (Streamable HTTP, JSON responses) |
+| `src/store.rs` | SQLite history + saved answers (normal mode only) |
+| `src/auth.rs` | Login, sessions, proxy auth, CSRF header check |
+| `src/web/` | Router, security headers, pages, JSON API; `assets/` is the whole UI (no build step) |
+| `hermes/SOUL.md` | Bundled search persona (compiled into the binary) |
+| `hermes/skills/gumshoe-setup/` | Hermes skill: deploy/configure runbook |
+| `deploy/` | Containerfile companions: compose, Quadlet, reverse proxies, Hermes configs |
+
+## Invariants (do not break; each has tests)
+
+Privacy (see `docs/PRIVACY.md` for the user-facing version):
+
+1. Incognito never writes to `store` — `Plan::record` is the only gate (`policy.rs` R1); `/api/saved` refuses `incognito: true`.
+2. Query text is never logged, in any mode, at any level. Don't add `tracing` fields containing queries, prompts, answers or gateway destinations.
+3. Outbound HTTP goes only through clients from `egress::build_client` (no ambient proxy env, no Referer, no cookies). Never construct a bare `reqwest::Client` in production code.
+4. A failing tunnel is an error, never a fallback to direct.
+5. SOCKS uses `socks5h` (remote DNS). Don't resolve hostnames locally on tunnelled routes (see `ai/fetch.rs::guard_url`).
+6. Every fetch of a model/agent-chosen URL goes through `guard_url` per redirect hop.
+7. The gateway is closed unless a `Lease` exists; leases are exclusive; it refuses to start without a token.
+8. The UI never stores queries/answers in Web Storage and never puts incognito queries in URLs (`app.js`, grep `PRIVACY`).
+9. Secrets never reach the browser: `/api/settings` returns `Config::redacted()`; `restore_secrets` maps placeholders back.
+
+Security:
+
+10. All `/api` mutations require `X-Gumshoe: 1` (CSRF); CSP forbids inline script/style — no `style=` attributes or inline `<script>` in assets.
+11. Model output is rendered only through `markdown()` in `app.js`, which escapes first.
+12. Files Gumshoe deletes must be inside `<data_dir>/tunnels/` (see `tunnel_delete`).
+
+## How to…
+
+- **Add a search engine:** new `src/search/<name>.rs` with `pub async fn search(&EngineConfig, &reqwest::Client, &SearchQuery) -> anyhow::Result<Vec<RawResult>>`, add a variant to `EngineKind`, a match arm in `search::run_engine`, the option in `SCHEMAS.engines` in `app.js`, and a wiremock test.
+- **Add an answer mode:** variant in `policy::Mode`, branch in `ai::run`, prompts in `prompts.rs`, a `MockTask` so demo mode works, a radio button in `index.html`.
+- **Change the SSE protocol:** `ai::AnswerEvent` and `handleEvent` in `app.js` must change together; `tests/api.rs` parses the stream.
+- **Add a setting:** field in `config.rs` (with `#[serde(default)]` semantics), document it in `gumshoe.example.toml` (a test parses that file), expose it in `app.js` or leave it to Settings → Advanced.
+
+## Style
+
+- Comments explain *why* and name the invariant they protect.
+- User-facing errors say what happened and how to fix it.
+- Keep dependencies few; the UI has none.

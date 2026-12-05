@@ -1,0 +1,32 @@
+# Caddy in front of Gumshoe, with automatic HTTPS.
+# Replace search.example.com with your domain (an A/AAAA record must point
+# at this host, or use a DNS challenge for LAN-only names).
+#
+# Caddy writes no access log unless you add a `log` directive, which suits a
+# private search engine. If you add one, remember that normal-mode URLs like
+# /search?q=... contain the query (incognito never puts queries in URLs).
+
+search.example.com {
+	encode zstd gzip
+
+	# Hermes reaches /mcp over the container network; never expose it.
+	handle /mcp* {
+		respond 404
+	}
+
+	handle {
+		# Gumshoe container on the same Podman/Docker network, or
+		# 127.0.0.1:8080 if Caddy runs on the host.
+		reverse_proxy 127.0.0.1:8080 {
+			# Stream answers immediately (Server-Sent Events).
+			flush_interval -1
+		}
+	}
+}
+
+# With forward-auth (Authelia/Authentik) set `[auth] mode = "proxy"` in
+# gumshoe.toml and add, inside the `handle` block above:
+#   forward_auth authelia:9091 {
+#       uri /api/authz/forward-auth
+#       copy_headers Remote-User Remote-Groups Remote-Email
+#   }

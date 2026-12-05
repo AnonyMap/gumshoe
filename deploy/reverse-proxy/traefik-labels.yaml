@@ -1,0 +1,13 @@
+# Traefik: add these labels to the `gumshoe` service in deploy/compose.yaml
+# and put it on Traefik's network. Assumes an entrypoint "websecure" and a
+# certificate resolver "letsencrypt".
+services:
+  gumshoe:
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.gumshoe.rule=Host(`search.example.com`) && !PathPrefix(`/mcp`)
+      - traefik.http.routers.gumshoe.entrypoints=websecure
+      - traefik.http.routers.gumshoe.tls.certresolver=letsencrypt
+      - traefik.http.services.gumshoe.loadbalancer.server.port=8080
+      # Traefik streams SSE without extra settings. For forward-auth add e.g.:
+      # - traefik.http.routers.gumshoe.middlewares=authelia@docker

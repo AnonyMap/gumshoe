@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en" data-light="day">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Gumshoe</title>
+  <link rel="icon" href="/assets/logo.svg" type="image/svg+xml">
+  <link rel="search" type="application/opensearchdescription+xml" title="Gumshoe" href="/opensearch.xml">
+  <link rel="stylesheet" href="/assets/style.css">
+  <script src="/assets/app.js" defer></script>
+</head>
+<body>
+  <div class="demo-banner" id="demo-banner" hidden>
+    Demo mode: results, answers and agent steps come from built-in fakes, so nothing leaves this machine.
+  </div>
+
+  <header class="top">
+    <a class="brand" href="/" id="brand"><img src="/assets/logo.svg" alt="">gumshoe</a>
+    <form class="search-form" id="search-form" role="search" autocomplete="off">
+      <label class="visually-hidden" for="q">Search</label>
+      <input type="search" id="q" name="q" placeholder="Ask or search…" autofocus spellcheck="false">
+      <button class="btn btn-primary" type="submit">Search</button>
+    </form>
+    <div class="top-actions">
+      <label class="incognito-switch" title="Incognito: nothing is saved, and traffic can go through a tunnel">
+        <input type="checkbox" id="incognito">
+        <span class="lamp" aria-hidden="true"></span>
+        <span>Incognito</span>
+      </label>
+      <button class="btn btn-quiet" type="button" data-drawer="history" id="history-btn">History</button>
+      <button class="btn btn-quiet" type="button" data-drawer="saved" id="saved-btn">Saved</button>
+      <button class="btn btn-quiet" type="button" data-drawer="settings">Settings</button>
+    </div>
+  </header>
+
+  <div class="controls">
+    <div class="modes" role="radiogroup" aria-label="What to get back">
+      <label><input type="radio" name="mode" value="results" checked><span>Results</span></label>
+      <label><input type="radio" name="mode" value="quick"><span>Quick answer</span></label>
+      <label><input type="radio" name="mode" value="deep"><span>Deep dive</span></label>
+      <label><input type="radio" name="mode" value="agent"><span>Agent</span></label>
+    </div>
+    <label class="pick" id="provider-pick">Model <select id="provider"></select></label>
+    <label class="pick" id="instance-pick" hidden>Hermes <select id="instance"></select></label>
+    <label class="pick">Route <select id="tunnel"></select></label>
+  </div>
+
+  <div class="night-banner" role="status">
+    <strong>Incognito.</strong> This search is not saved to history and the page keeps nothing after you close it.
+    Searches go out through the route you pick, and agent searches use a throwaway Hermes.
+  </div>
+
+  <main id="main">
+    <section class="empty" id="empty">
+      <h1>What are we looking into?</h1>
+      <p>Results shows links from your search engines. Quick answer summarises the top results with citations.
+        Deep dive reads the top pages one by one before writing a longer answer. Agent hands the question to Hermes to research on its own.</p>
+      <p>Press <kbd>/</kbd> to jump to the search box.</p>
+    </section>
+
+    <div id="content" hidden>
+      <div id="notices"></div>
+      <p class="status" id="status" aria-live="polite"></p>
+      <details class="reasoning" id="reasoning" hidden><summary>Model's reasoning</summary><pre></pre></details>
+      <article class="answer" id="answer" aria-live="polite"></article>
+      <div class="answer-tools" id="answer-tools" hidden>
+        <button class="btn" type="button" id="save-btn">Save answer</button>
+        <button class="btn btn-quiet" type="button" id="copy-btn">Copy as Markdown</button>
+      </div>
+      <div id="results-block" hidden>
+        <div class="results-head"><h2>Results</h2><small id="results-meta"></small></div>
+        <p class="engine-errors" id="engine-errors" hidden></p>
+        <ol class="results" id="results"></ol>
+      </div>
+    </div>
+
+    <aside class="rail" id="rail" hidden>
+      <section id="route-box"><p class="route" id="route"></p></section>
+      <section id="sources-box" hidden><h2>Sources</h2><ol class="sources" id="sources"></ol></section>
+      <section id="steps-box" hidden><h2>Agent steps</h2><ol class="steps" id="steps"></ol></section>
+    </aside>
+  </main>
+
+  <div class="drawer" id="drawer" data-open="false" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden>
+    <header>
+      <h2 id="drawer-title"></h2>
+      <button class="btn btn-quiet" type="button" id="drawer-close">Close</button>
+    </header>
+    <div class="body" id="drawer-body"></div>
+  </div>
+
+  <div class="toast" id="toast" role="status" hidden></div>
+</body>
+</html>

@@ -1,0 +1,16 @@
+# Minimal SearXNG settings for use as a Gumshoe engine.
+# SearXNG merges this with its defaults (use_default_settings).
+use_default_settings: true
+
+server:
+  # Overridden by the SEARXNG_SECRET environment variable.
+  secret_key: "change-me"
+  limiter: false          # only Gumshoe talks to it, on a private network
+  image_proxy: false
+
+search:
+  safe_search: 1
+  # Gumshoe uses the JSON API; without "json" here SearXNG answers 403.
+  formats:
+    - html
+    - json

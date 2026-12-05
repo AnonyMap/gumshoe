@@ -1,0 +1,9 @@
+target/
+deploy/data/
+deploy/hermes-data/
+deploy/.env
+.git/
+*.png
+deploy/*.env
+deploy/hermes-soul/
+deploy/hermes-soul-incognito/

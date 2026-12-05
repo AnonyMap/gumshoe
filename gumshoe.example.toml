@@ -1,0 +1,163 @@
+# ─────────────────────────────────────────────────────────────────────────────
+#  Gumshoe example configuration
+#
+#  Copy to <data_dir>/gumshoe.toml (the container uses /data/gumshoe.toml).
+#  Every field is optional unless marked REQUIRED; defaults are shown.
+#  Secrets: prefer the `*_env` form (name of an environment variable) over
+#  putting the secret inline. The settings page never shows stored secrets.
+#  A unit test parses this file, so it is always a valid config.
+# ─────────────────────────────────────────────────────────────────────────────
+
+[server]
+bind = "0.0.0.0:8080"
+# Your reverse-proxy URL. https:// here makes login cookies `Secure`.
+public_url = "https://search.example.com"
+data_dir = "/data"
+
+[auth]
+# password | proxy | none
+#   password: built-in login; hash with `gumshoe hash-password`
+#   proxy:    your reverse proxy (Authelia/Authentik) authenticates and sets
+#             `proxy_user_header`; requests without it are rejected
+#   none:     no login (trusted LAN / demo only)
+mode = "password"
+password_hash_env = "GUMSHOE_PASSWORD_HASH"
+proxy_user_header = "Remote-User"
+session_ttl_hours = 168
+
+[history]
+# Normal-mode history + saved answers live in <data_dir>/gumshoe.db.
+# Incognito NEVER writes here, whatever this says.
+enabled = true
+max_entries = 5000
+
+[search]
+timeout_secs = 8
+max_results = 20
+region = "us-en"
+safe_search = 1
+
+# ── Search engines ──────────────────────────────────────────────────────────
+# Results from all enabled engines are merged with reciprocal-rank fusion.
+
+[[engines]]
+name = "duckduckgo"
+kind = "duckduckgo"      # scrapes html.duckduckgo.com (no official API)
+enabled = true
+weight = 1.0
+
+[[engines]]
+name = "searxng"
+kind = "searxng"         # needs `json` in SearXNG's search.formats
+enabled = false
+base_url = "http://searxng:8080"
+weight = 1.2
+
+[[engines]]
+name = "brave"
+kind = "brave"           # https://brave.com/search/api/
+enabled = false
+api_key_env = "BRAVE_API_KEY"
+
+# ── LLM providers (Quick answer / Deep dive) ────────────────────────────────
+# Any OpenAI-compatible /v1/chat/completions endpoint.
+
+[[providers]]
+name = "local-llama"
+# llama.cpp's llama-server on the host. From a Podman container the host is
+# host.containers.internal; from Docker use host.docker.internal.
+base_url = "http://host.containers.internal:8081/v1"
+model = "local-model"
+local = true             # allowed when incognito.require_local_models = true
+
+[[providers]]
+name = "openrouter"
+base_url = "https://openrouter.ai/api/v1"
+model = "nousresearch/hermes-4-70b"
+api_key_env = "OPENROUTER_API_KEY"
+local = false
+use_egress = false       # true = send LLM traffic through the search route too
+
+[ai]
+default_provider = "local-llama"
+quick_max_sources = 8
+deep_max_sources = 5
+page_char_limit = 6000
+summary_concurrency = 2  # one local GPU: keep this at 1-2
+request_timeout_secs = 180
+
+# ── Hermes Agent instances (Agent mode) ─────────────────────────────────────
+
+[[hermes]]
+# Gumshoe's own Hermes container (compose profile "hermes").
+name = "hermes"
+base_url = "http://hermes:8642/v1"
+api_key_env = "HERMES_API_KEY"
+soul_mode = "file"                 # Gumshoe writes SOUL.md for this instance
+soul_path = "/hermes-soul/SOUL.md"
+seed_results = true
+
+[[hermes]]
+# Throwaway incognito instance (compose profile "incognito"): tmpfs home,
+# memory off, all traffic through the Gumshoe gateway below.
+name = "hermes-incognito"
+base_url = "http://hermes-incognito:8642/v1"
+api_key_env = "HERMES_INCOGNITO_API_KEY"
+ephemeral = true
+soul_mode = "file"
+soul_path = "/hermes-soul-incognito/SOUL.md"
+# Optional wipe-after-use (needs the Podman/Docker socket mounted; see docs):
+# restart = { socket = "/run/podman/podman.sock", container = "gumshoe-hermes-incognito" }
+
+# An existing, shared Hermes elsewhere: inject SOUL as a system message.
+# [[hermes]]
+# name = "home-hermes"
+# base_url = "http://192.168.1.20:8642/v1"
+# api_key_env = "HOME_HERMES_API_KEY"
+# soul_mode = "system"
+# model = "anthropic/claude-sonnet-4"   # optional override
+# provider = "openrouter"
+
+[agent]
+default_instance = "hermes"
+timeout_secs = 600
+
+[incognito]
+require_tunnel = false             # true = refuse incognito without a tunnel
+# default_tunnel = "mullvad-se"
+require_local_models = false
+agent_policy = "ephemeral_only"    # ephemeral_only | any | disabled
+
+[egress]
+default_route = "direct"           # route for NORMAL mode: "direct" or a tunnel name
+wireproxy_bin = "/usr/local/bin/wireproxy"
+ip_check_url = "https://api.ipify.org?format=json"
+
+# ── Tunnels (egress routes) ─────────────────────────────────────────────────
+# Upload WireGuard configs from Settings → Tunnels, or add them here.
+
+# [[tunnels]]
+# name = "mullvad-se"
+# kind = "wireguard"
+# config_file = "tunnels/mullvad-se.conf"   # relative to data_dir
+
+# [[tunnels]]
+# name = "tor"
+# kind = "socks5"
+# url = "socks5://tor:9050"
+
+# ── Incognito egress gateway (for the ephemeral Hermes) ─────────────────────
+
+[gateway]
+enabled = true
+bind = "0.0.0.0:8089"
+token_env = "GUMSHOE_GATEWAY_TOKEN"
+# Always dialled directly, never through a tunnel (local inference):
+direct_hosts = ["host.containers.internal:8081"]
+
+# ── MCP endpoint (/mcp) for Hermes ──────────────────────────────────────────
+
+[mcp]
+enabled = true
+token_env = "GUMSHOE_MCP_TOKEN"
+incognito_token_env = "GUMSHOE_MCP_INCOGNITO_TOKEN"

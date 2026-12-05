@@ -1,0 +1,42 @@
+# Hermes config for the THROWAWAY incognito instance (compose profile
+# "incognito"). Mounted read-only over a tmpfs HERMES_HOME.
+#
+# Key names follow the Hermes Agent docs (configuration, memory, MCP config
+# reference). Hermes evolves quickly: if a key is renamed in your version,
+# check `hermes --help` / the docs and adjust.
+
+# ── Model: your local llama.cpp server on the host ───────────────────────
+# Reached through Gumshoe's gateway, which dials `direct_hosts` directly
+# (never through the VPN). Keep host:port identical to gateway.direct_hosts
+# in gumshoe.toml.
+model:
+  provider: llamacpp
+  default: local-model
+providers:
+  llamacpp:
+    base_url: http://host.containers.internal:8081/v1
+    model: local-model
+
+# ── Remember nothing ─────────────────────────────────────────────────────
+memory:
+  memory_enabled: false
+  user_profile_enabled: false
+auxiliary:
+  background_review:
+    enabled: false          # no post-turn reviews that write memory/skills
+agent:
+  # Hide memory tools entirely. Consider also disabling the terminal and
+  # file toolsets (see `hermes tools` for their exact names in your version).
+  disabled_toolsets: [memory]
+
+# ── Search through Gumshoe (incognito token) ─────────────────────────────
+mcp_servers:
+  gumshoe:
+    url: "http://gumshoe:8080/mcp"
+    headers:
+      Authorization: "Bearer ${env:GUMSHOE_MCP_INCOGNITO_TOKEN}"
+    timeout: 120
+    tools:
+      include: [web_search, fetch_page]
+      resources: false
+      prompts: false
