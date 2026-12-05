@@ -82,14 +82,14 @@ jobs:
           curl -fsS -N -X POST -H 'X-Gumshoe: 1' -H 'Content-Type: application/json' \
             -d '{"query":"ci agent","mode":"agent"}' localhost:8080/api/answer | tee agent.txt
           grep -q '"tool":"mcp__gumshoe__web_search"' agent.txt
-          grep -q 'MOCK ANSWER' agent.txt
+          grep -q '"text":"MOCK "' agent.txt   # the answer streams word by word
       - name: Incognito agent search (through the gateway)
         run: |
           curl -fsS -N -X POST -H 'X-Gumshoe: 1' -H 'Content-Type: application/json' \
             -d '{"query":"ci incognito","mode":"agent","incognito":true}' localhost:8080/api/answer | tee incog.txt
           grep -q '"incognito":true' incog.txt
           grep -q '"tool":"mcp__gumshoe__web_search"' incog.txt
-          grep -q 'MOCK ANSWER' incog.txt
+          grep -q '"text":"MOCK "' incog.txt
       - name: Logs
         if: always()
         run: |
