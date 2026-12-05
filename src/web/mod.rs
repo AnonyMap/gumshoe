@@ -44,7 +44,8 @@ pub fn router(state: SharedState) -> Router {
         .route("/api/tunnels/wireguard", post(api::tunnel_upload))
         .route("/api/tunnels/{name}", delete(api::tunnel_delete))
         .route("/api/tunnels/{name}/test", post(api::tunnel_test))
-        .route("/api/status", get(api::status));
+        .route("/api/status", get(api::status))
+        .route("/api/doctor", post(api::doctor));
 
     Router::new()
         // `/`, `/search?q=` (browser search-bar integration) and `/incognito`

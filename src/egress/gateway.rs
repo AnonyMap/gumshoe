@@ -19,7 +19,8 @@
 //! * With no lease the gateway is **closed**: every request gets `403`. So an
 //!   idle ephemeral Hermes cannot talk to the internet at all (fail closed).
 //! * `direct_hosts` (e.g. your local llama.cpp server) are always dialled
-//!   directly — local inference must never go out through a VPN exit.
+//!   directly — local inference must never go out through a VPN exit. Every
+//!   model endpoint marked local is added automatically.
 //! * Leases are exclusive: incognito agent runs are serialised so two runs can
 //!   never share (or swap) a tunnel mid-flight.
 //! * Nothing about destinations is logged.
@@ -49,8 +50,9 @@ pub struct Gateway {
     /// Serialises incognito agent runs (see module docs).
     run_lock: Arc<Mutex<()>>,
     token: Option<String>,
-    /// Lower-cased `host:port` or bare `host` entries.
-    direct_hosts: Vec<String>,
+    /// Lower-cased `host:port` or bare `host` entries. Updated when settings
+    /// change (a newly added local model must be reachable at once).
+    direct_hosts: RwLock<Vec<String>>,
 }
 
 /// Held for the duration of one incognito agent run. Dropping it closes the
@@ -72,8 +74,13 @@ impl Gateway {
             route: RwLock::new(GatewayRoute::Closed),
             run_lock: Arc::new(Mutex::new(())),
             token: token.filter(|t| !t.is_empty()),
-            direct_hosts: direct_hosts.into_iter().map(|h| h.to_ascii_lowercase()).collect(),
+            direct_hosts: RwLock::new(direct_hosts.into_iter().map(|h| h.to_ascii_lowercase()).collect()),
         })
+    }
+
+    /// Replace the always-direct hosts (see `Config::gateway_direct_hosts`).
+    pub fn set_direct_hosts(&self, hosts: Vec<String>) {
+        *self.direct_hosts.write().unwrap() = hosts.into_iter().map(|h| h.to_ascii_lowercase()).collect();
     }
 
     /// Open the gateway for one run. Waits if another incognito run is active.
@@ -90,7 +97,7 @@ impl Gateway {
     fn is_direct(&self, host: &str, port: u16) -> bool {
         let host = host.to_ascii_lowercase();
         let with_port = format!("{host}:{port}");
-        self.direct_hosts.iter().any(|d| *d == host || *d == with_port)
+        self.direct_hosts.read().unwrap().iter().any(|d| *d == host || *d == with_port)
     }
 
     /// Check `Proxy-Authorization: Basic base64(anything:<token>)`.

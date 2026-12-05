@@ -30,6 +30,7 @@ get() { curl -fsS --noproxy '*' "http://127.0.0.1:$PORT$1"; }
   printf 'window.GUMSHOE_DEMO = {"meta":'; get /api/meta
   printf ',"settings":'; get /api/settings
   printf ',"soul":'; get /api/soul
+  printf ',"status":'; get /api/status
   printf '};\n'
 } > "$OUT/assets/demo-data.js"
 
@@ -39,6 +40,7 @@ cp "$ROOT"/src/web/assets/{app.js,style.css,theme.js,logo.svg} "$ROOT/site/demo-
 # serves for /incognito and /search?q=...) finds them at any depth.
 sed -e "s#<html lang=\"en\">#<html lang=\"en\" data-base=\"$BASE\">#" \
     -e "s#\"/assets/#\"$BASE/assets/#g" \
+    -e "s#class=\"brand\" href=\"/\"#class=\"brand\" href=\"$BASE/\"#" \
     -e '/rel="search"/d' \
     -e 's|so nothing leaves this machine.|so nothing leaves your browser. This is a static preview; install Gumshoe for real search.|' \
     -e "s#<script src=\"$BASE/assets/app.js\" defer></script>#<script src=\"$BASE/assets/demo-data.js\"></script>\n  <script src=\"$BASE/assets/demo-backend.js\"></script>\n  <script src=\"$BASE/assets/app.js\" defer></script>#" \

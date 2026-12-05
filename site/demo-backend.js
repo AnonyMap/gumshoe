@@ -12,6 +12,8 @@
 'use strict';
 (() => {
   const DATA = window.GUMSHOE_DEMO;
+  // Who "answers" in the demo, as the real demo server labels it.
+  const BACKEND = 'Hermes (demo-hermes, demo)';
   const settings = structuredClone(DATA.settings);
   let soul = DATA.soul.content;
   const history = [];
@@ -113,16 +115,18 @@
       const refs = (rs) => rs.map((r, i) => ({ index: i + 1, title: r.title, url: r.url }));
       if (mode === 'quick') {
         const rs = top(8);
+        send({ type: 'backend', label: BACKEND });
         send({ type: 'sources', sources: refs(rs) });
-        send({ type: 'status', message: 'Asking demo-llm…' });
+        send({ type: 'status', message: `Asking ${BACKEND}…` });
         await sleep(300);
         await streamText(send, answer('quick', q, rs.map((r) => r.title)));
       } else if (mode === 'deep') {
         const rs = top(5);
+        send({ type: 'backend', label: BACKEND });
         send({ type: 'sources', sources: refs(rs) });
         send({ type: 'status', message: `Reading ${rs.length} pages…` });
         await sleep(500);
-        send({ type: 'status', message: 'Summarising with demo-llm…' });
+        send({ type: 'status', message: `Summarising with ${BACKEND}…` });
         for (let i = 0; i < rs.length; i++) {
           await sleep(300);
           send({ type: 'source_summary', index: i + 1, summary: pageSummary(rs[i], q), fetched: true });
@@ -130,6 +134,7 @@
         send({ type: 'status', message: 'Writing the answer…' });
         await streamText(send, answer('deep', q, rs.map((r) => r.title)));
       } else if (mode === 'agent') {
+        send({ type: 'backend', label: BACKEND });
         send({ type: 'status', message: 'Hermes (demo-hermes) is researching…' });
         send({ type: 'reasoning', text: `I'll search for "${q}", open the most relevant pages, then summarise.` });
         await sleep(350);
@@ -198,7 +203,13 @@
       case path === '/api/soul' && method === 'GET': return json({ ...DATA.soul, content: soul, custom: soul !== DATA.soul.bundled });
       case path === '/api/soul' && method === 'PUT': soul = body.content; return json({ ok: true, sync: [] });
       case path === '/api/soul/reset': soul = DATA.soul.bundled; return json({ ok: true, content: soul, sync: [] });
-      case path === '/api/status': return json({ tunnels_active: [], gateway: { state: 'disabled' }, hermes: [{ name: 'demo-hermes', healthy: true, detail: 'demo' }] });
+      case path === '/api/status': return json(DATA.status);
+      case path === '/api/doctor' && method === 'POST': return json({ checks: [
+        { status: 'pass', name: 'data directory', detail: 'nothing is stored: this preview keeps everything in your browser tab' },
+        { status: 'pass', name: 'engine demo-web', detail: '8 results' },
+        { status: 'warn', name: 'model', detail: 'demo Hermes: canned answers' },
+        { status: 'warn', name: 'hermes', detail: 'a real install checks each Hermes container here by having it run a search through Gumshoe' },
+      ] });
       case path.startsWith('/api/tunnels'): return notHere();
       default: return json({ error: `not found: ${path}` }, 404);
     }

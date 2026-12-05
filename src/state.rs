@@ -50,7 +50,7 @@ impl AppState {
         };
         let gateway = if cfg.gateway.enabled {
             match resolve_secret(&cfg.gateway.token, &cfg.gateway.token_env) {
-                Some(token) => Some(Gateway::new(Some(token), cfg.gateway.direct_hosts.clone())),
+                Some(token) => Some(Gateway::new(Some(token), cfg.gateway_direct_hosts())),
                 None => {
                     // An unauthenticated open proxy is never acceptable.
                     tracing::error!(
@@ -103,6 +103,9 @@ impl AppState {
         }
         *self.config.write().unwrap() = new.clone();
         self.egress.reset().await;
+        if let Some(gw) = &self.gateway {
+            gw.set_direct_hosts(new.gateway_direct_hosts());
+        }
         let mut sync = self.soul.sync_files(&new);
         sync.extend(crate::hermes::managed::write_seeds(&new));
         Ok(sync)

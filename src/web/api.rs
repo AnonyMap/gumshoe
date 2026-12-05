@@ -3,8 +3,6 @@
 //! Mutating routes require the `X-Gumshoe: 1` header (CSRF, see `auth`).
 //! Errors are `{"error": "<user-facing message>"}` with a 4xx/5xx status.
 
-use std::time::Duration;
-
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderValue, StatusCode};
@@ -16,7 +14,7 @@ use serde_json::{Value, json};
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::ai::{self, Deps};
-use crate::config::{Config, HermesKind, TunnelConfig, TunnelKind};
+use crate::config::{Config, HermesKind, ProviderKind, TunnelConfig, TunnelKind};
 use crate::egress::gateway::GatewayRoute;
 use crate::egress::{self, ProxyTarget, wireguard};
 use crate::hermes::soul::BUNDLED_SOUL;
@@ -38,7 +36,11 @@ pub async fn meta(State(st): State<SharedState>) -> Json<Value> {
         "auth_mode": c.auth.mode,
         "history_enabled": c.history.enabled,
         "engines": c.engines.iter().map(|e| json!({"name": e.name, "kind": e.kind, "enabled": e.enabled})).collect::<Vec<_>>(),
-        "providers": c.providers.iter().map(|p| json!({"name": p.name, "model": p.model, "local": p.local})).collect::<Vec<_>>(),
+        "providers": c.providers.iter().map(|p| json!({
+            "name": p.name, "kind": p.kind, "model": p.model, "local": c.provider_is_local(p), "hermes": p.hermes,
+            // A cloud endpoint with no key yet: Settings says where to add one.
+            "needs_key": p.kind == ProviderKind::Openai && !p.local && crate::config::resolve_secret(&p.api_key, &p.api_key_env).is_none(),
+        })).collect::<Vec<_>>(),
         "default_provider": c.ai.default_provider,
         "hermes": c.hermes.iter().map(|h| json!({"name": h.name, "ephemeral": h.ephemeral, "mock": h.kind == HermesKind::Mock})).collect::<Vec<_>>(),
         "default_instance": c.agent.default_instance,
@@ -299,7 +301,8 @@ pub async fn tunnel_test(State(st): State<SharedState>, Path(name): Path<String>
     }
 }
 
-/// Live status for the settings page.
+/// Live status: the header pill and Settings → Status poll this.
+/// Cheap (no model calls); `POST /api/doctor` runs the full checks.
 pub async fn status(State(st): State<SharedState>) -> Json<Value> {
     let cfg = st.config();
     let gateway = match st.gateway.as_ref().map(|g| g.current()) {
@@ -307,31 +310,44 @@ pub async fn status(State(st): State<SharedState>) -> Json<Value> {
         Some(GatewayRoute::Closed) => json!({"state": "closed"}),
         Some(GatewayRoute::Open { route_name, .. }) => json!({"state": "open", "route": route_name}),
     };
-    let client = st.egress.client_for(&ProxyTarget::Direct).await.ok();
-    let checks = cfg.hermes.iter().map(|h| {
-        let client = client.clone();
-        async move {
-            if h.kind == HermesKind::Mock {
-                return json!({"name": h.name, "healthy": true, "detail": "demo"});
-            }
-            let Some(client) = client else { return json!({"name": h.name, "healthy": false}) };
-            let mut url = match url::Url::parse(&h.base_url) {
-                Ok(u) => u,
-                Err(e) => return json!({"name": h.name, "healthy": false, "detail": e.to_string()}),
-            };
-            url.set_path("/health");
-            let r = client.get(url).timeout(Duration::from_secs(3)).send().await;
-            match r {
-                Ok(r) if r.status().is_success() => json!({"name": h.name, "healthy": true}),
-                Ok(r) => json!({"name": h.name, "healthy": false, "detail": format!("HTTP {}", r.status())}),
-                Err(e) => json!({"name": h.name, "healthy": false, "detail": e.to_string()}),
-            }
+    let hermes = match st.egress.client_for(&ProxyTarget::Direct).await {
+        Ok(client) => {
+            futures::future::join_all(cfg.hermes.iter().map(|h| crate::doctor::probe_hermes(&client, h))).await
         }
+        Err(_) => Vec::new(),
+    };
+    // Who answers Quick/Deep searches right now (normal and incognito).
+    let ai = cfg.ai.default_provider.as_deref().and_then(|n| cfg.provider(n)).map(|p| {
+        let model = if p.kind == ProviderKind::Hermes {
+            p.hermes
+                .as_deref()
+                .and_then(|n| cfg.hermes_instance(n))
+                .and_then(|h| h.managed.as_ref())
+                .and_then(|m| crate::hermes::managed::provider_for(&cfg, m).ok())
+                .map(|mp| json!({"name": mp.name, "model": mp.model, "local": mp.local}))
+        } else {
+            Some(json!({"name": p.name, "model": p.model, "local": p.local}))
+        };
+        json!({
+            "provider": p.name,
+            "kind": p.kind,
+            "instance": p.hermes,
+            "incognito_instance": cfg.hermes.iter().find(|h| h.ephemeral).map(|h| h.name.clone()),
+            "model": model,
+        })
     });
-    let hermes = futures::future::join_all(checks).await;
     Json(json!({
+        "ai": ai,
+        "agent_instance": cfg.agent.default_instance,
         "tunnels_active": st.egress.wireproxy.active().await,
         "gateway": gateway,
         "hermes": hermes,
     }))
+}
+
+/// Run `gumshoe doctor` from the UI (Settings → Status → Run checks). Slow:
+/// it asks the model and each Hermes agent to do real work.
+pub async fn doctor(State(st): State<SharedState>) -> Json<Value> {
+    let checks = crate::doctor::run(&st, true).await;
+    Json(json!({"checks": checks}))
 }

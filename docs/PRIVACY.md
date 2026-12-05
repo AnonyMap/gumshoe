@@ -13,7 +13,7 @@ Each guarantee is enforced in code and covered by tests (file and test names in 
 5. **Explicit egress.** Requests leave through the route you picked: direct, a SOCKS5/HTTP proxy, or a WireGuard tunnel. If the tunnel cannot start, the search fails; it never silently falls back to direct. Ambient `HTTP(S)_PROXY` variables are ignored. [`egress/mod.rs` invariants 1, 4; `unknown_tunnel_fails_instead_of_falling_back`]
 6. **No DNS leak through proxies.** SOCKS routes resolve hostnames at the far end (`socks5h`), and the SSRF guard does no local DNS lookups on tunnelled routes. [`socks_route_carries_traffic_and_hostname`, `through_a_tunnel_hostnames_are_not_resolved_locally`]
 7. **Fail closed when asked.** `require_tunnel` refuses incognito without a tunnel; `require_local_models` refuses cloud models. [`policy.rs` R2, R3]
-8. **Agent isolation.** By default incognito agent searches only use a Hermes marked `ephemeral`, whose home is a tmpfs, whose memory is off, and whose only network path is Gumshoe's gateway (closed except during an incognito run). [`policy.rs` R4; `egress/gateway.rs` tests]
+8. **Agent isolation.** By default incognito searches that involve Hermes (AI answers and Agent mode) only use a Hermes marked `ephemeral`, whose home is a tmpfs, whose memory is off, and whose only network path is Gumshoe's gateway (closed except during an incognito run). [`policy.rs` R4; `egress/gateway.rs` tests]
 9. **Honest warnings.** When something still leaves the tunnel (a cloud model called directly, an agent without the gateway), the UI says so before the answer. [`policy.rs` R5]
 10. **Queries are never logged** by Gumshoe at any log level, in either mode. Engine errors are logged without the query. The gateway logs no destinations.
 

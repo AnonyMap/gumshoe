@@ -217,7 +217,7 @@ $ENGINE run --rm "${key_env[@]}" -v "$DEPLOY/data:/data:z" "$IMAGE" init-config 
 if [[ $SEARXNG == 1 ]]; then
   mkdir -p "$DEPLOY/searxng"
   [[ -f "$DEPLOY/searxng/settings.yml" ]] || cp "$DEPLOY/searxng.settings.yml" "$DEPLOY/searxng/settings.yml"
-  echo "SearXNG: enable the searxng engine in Settings → Engines once it runs"
+  echo "SearXNG: turn on the searxng engine in Settings → Search once it runs"
 fi
 
 [[ $NO_START == 1 ]] && { echo; echo "Prepared. Start with: ${COMPOSE[*]} up -d"; exit 0; }

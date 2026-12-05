@@ -24,6 +24,8 @@ const S = {
   current: { query: '', mode: 'results', answer: '', sources: [], reasoning: '' },
   settings: null,
   lastFocus: null,
+  status: null,          // last /api/status (drives the AI pill)
+  settingsLevel: 'simple', // Settings shows 'simple' or 'advanced' (in memory only)
 };
 
 // ── Small helpers ──────────────────────────────────────────────────────────
@@ -163,10 +165,7 @@ function currentMode() {
 }
 
 function updatePickers() {
-  const mode = currentMode();
-  $('provider-pick').hidden = !(mode === 'quick' || mode === 'deep');
-  $('instance-pick').hidden = mode !== 'agent';
-  $('mode-hint').textContent = MODE_HINTS[mode] || '';
+  $('mode-hint').textContent = MODE_HINTS[currentMode()] || '';
 }
 
 /** Switch lighting and defaults. PRIVACY: the URL becomes /incognito with no
@@ -179,13 +178,8 @@ function setIncognito(on) {
   const m = S.meta;
   if (m) {
     $('tunnel').value = on ? (m.incognito.default_tunnel || 'direct') : (m.default_route || 'direct');
-    if (on && m.incognito.agent_policy === 'ephemeral_only') {
-      const eph = m.hermes.find((h) => h.ephemeral);
-      if (eph) $('instance').value = eph.name;
-    } else if (!on && m.default_instance) {
-      $('instance').value = m.default_instance;
-    }
   }
+  renderPill(); // incognito answers come from the throwaway Hermes
   history.replaceState(null, '', on ? `${BASE}/incognito` : `${BASE}/`);
   goHome();
   document.title = on ? 'Gumshoe (incognito)' : 'Gumshoe';
@@ -195,7 +189,7 @@ const MODE_HINTS = {
   results: 'Results: links from all your search engines, merged.',
   quick: 'Quick answer: a short answer from the top results, with numbered citations.',
   deep: 'Deep dive: reads the top pages one by one, then writes a detailed answer.',
-  agent: 'Agent: hands the question to Hermes to research on its own.',
+  agent: 'Agent: Hermes researches on its own, running Gumshoe searches as it goes.',
 };
 
 /** Back to the big centred search box with nothing on screen. */
@@ -228,12 +222,75 @@ function fillSelect(select, items, selected) {
   if (selected && items.some(([v]) => v === selected)) select.value = selected;
 }
 
+/** The search page only offers a route choice, and only once a tunnel
+ *  exists. Which AI answers is a setting (Settings → AI). */
 function fillPickers() {
   const m = S.meta;
-  fillSelect($('provider'), m.providers.map((p) => [p.name, p.local ? `${p.name} (local)` : p.name]), m.default_provider);
-  fillSelect($('instance'), m.hermes.map((h) => [h.name, h.ephemeral ? `${h.name} (throwaway)` : h.name]), m.default_instance);
   fillSelect($('tunnel'), [['direct', 'Direct'], ...m.tunnels.map((t) => [t.name, `${t.name} (${t.kind})`])],
     S.incognito ? (m.incognito.default_tunnel || 'direct') : m.default_route);
+  $('route-pick').hidden = m.tunnels.length === 0;
+}
+
+// ── AI status pill ─────────────────────────────────────────────────────────
+//
+// Answers whether the AI is working right now. Fed by /api/status, which
+// pings each Hermes (health, key, loaded model) without asking the model
+// anything; Settings → Status → "Run full check" does the real round trip.
+
+/** One Hermes probe → { state: ready|busy|down, word, why }. */
+function hermesState(h) {
+  if (!h) return { state: 'down', word: 'Missing', why: 'No such Hermes instance is configured.' };
+  if (h.reachable && h.key_ok && h.model_loaded !== false) return { state: 'ready', word: 'Ready', why: h.detail || '' };
+  if (h.reachable && h.key_ok) return { state: 'busy', word: 'Updating', why: h.detail };
+  if (h.reachable) return { state: 'down', word: 'Key rejected', why: h.detail };
+  return { state: 'down', word: 'Offline', why: h.detail };
+}
+
+/** Which Hermes answers searches in the current lighting, if any. */
+function answeringHermes() {
+  const st = S.status;
+  if (!st || !st.ai || st.ai.kind !== 'hermes') return null;
+  const name = S.incognito ? (st.ai.incognito_instance || st.ai.instance) : st.ai.instance;
+  return st.hermes.find((h) => h.name === name) || { name, missing: true };
+}
+
+function renderPill() {
+  const pill = $('ai-pill');
+  const st = S.status;
+  let state = 'unknown';
+  let text = 'AI';
+  let title = 'Checking the AI…';
+  if (st && st.ai) {
+    const h = answeringHermes();
+    if (h) {
+      const s = h.missing ? hermesState(null) : hermesState(h);
+      state = s.state;
+      text = s.state === 'ready' ? 'Hermes ready' : `Hermes ${s.word.toLowerCase()}`;
+      const model = st.ai.model ? ` using ${st.ai.model.name} (${st.ai.model.model})` : '';
+      title = `Answers come from Hermes (${h.name})${model}.${s.why ? ` ${s.why}` : ''} Click for details.`;
+    } else {
+      state = 'ready';
+      text = `AI: ${st.ai.provider}`;
+      title = `Answers come straight from ${st.ai.provider}, not Hermes. Change it in Settings → AI.`;
+    }
+  } else if (st) {
+    state = 'down'; text = 'No AI'; title = 'No AI is set up. Open Settings → AI.';
+  }
+  pill.dataset.state = state;
+  $('ai-pill-text').textContent = text;
+  pill.title = title;
+  pill.setAttribute('aria-label', title);
+}
+
+let statusTimer;
+async function refreshStatus() {
+  clearTimeout(statusTimer);
+  try { S.status = await api('/api/status'); } catch { S.status = null; }
+  renderPill();
+  // Poll faster while Hermes is starting or reloading its settings.
+  const h = answeringHermes();
+  const settling = h && !h.missing && hermesState(h).state !== 'ready';
+  statusTimer = setTimeout(refreshStatus, settling ? 5000 : 30000);
 }
 
 // ── Running a search ───────────────────────────────────────────────────────
@@ -253,6 +310,8 @@ function resetView() {
   $('steps').replaceChildren();
   $('steps-box').hidden = true;
   $('route').replaceChildren();
+  $('backend').replaceChildren();
+  $('backend').hidden = true;
   setStatus('');
 }
 
@@ -290,8 +349,10 @@ async function runSearch(query, mode) {
   const body = {
     query, mode, incognito: S.incognito,
     tunnel: $('tunnel').value || null,
-    provider: (mode === 'quick' || mode === 'deep') ? $('provider').value || null : null,
-    instance: mode === 'agent' ? $('instance').value || null : null,
+    // null = the configured AI (Settings → AI); the server picks the
+    // throwaway Hermes for incognito.
+    provider: null,
+    instance: null,
   };
   let resp;
   try {
@@ -361,6 +422,10 @@ function handleEvent(ev) {
       $('route').replaceChildren('Searching via ', el('b', { text: ev.name === 'direct' ? 'direct connection' : ev.name }),
         ev.incognito ? ', incognito' : '');
       break;
+    case 'backend':
+      $('backend').hidden = false;
+      $('backend').replaceChildren('Answer from ', el('b', { text: ev.label }));
+      break;
     case 'results': renderResults(ev.outcome); break;
     case 'sources':
       S.current.sources = ev.sources;
@@ -402,6 +467,7 @@ function handleEvent(ev) {
     case 'error':
       setStatus('');
       addNotice(ev.message, true);
+      refreshStatus(); // an AI failure usually shows up in the pill too
       break;
   }
 }
@@ -463,7 +529,7 @@ async function copyAnswer() {
 
 // ── Drawer: history, saved, settings ───────────────────────────────────────
 
-function openDrawer(kind) {
+function openDrawer(kind, tab) {
   const d = $('drawer');
   S.lastFocus = document.activeElement;
   $('scrim').hidden = false;
@@ -473,7 +539,7 @@ function openDrawer(kind) {
   $('drawer-title').textContent = titles[kind];
   const body = $('drawer-body');
   body.replaceChildren(el('p', { class: 'status busy', text: 'Loading…' }));
-  ({ history: renderHistory, saved: renderSaved, settings: renderSettings })[kind](body).catch((e) =>
+  ({ history: renderHistory, saved: renderSaved, settings: renderSettings })[kind](body, tab).catch((e) =>
     body.replaceChildren(el('p', { class: 'notice error', text: e.message })));
   $('drawer-close').focus();
 }
@@ -558,7 +624,8 @@ const SCHEMAS = {
     ['name', 'Name', 'text'], ['base_url', 'Base URL (with /v1)', 'text'], ['model', 'Model', 'text'],
     ['api_key_env', 'API key env var', 'opt'], ['api_key', 'API key', 'secret'],
     ['local', 'Runs on my hardware', 'bool'], ['use_egress', 'Send through search route', 'bool'],
-    ['temperature', 'Temperature', 'optnum'], ['kind', 'Type', 'select', ['openai', 'mock']],
+    ['temperature', 'Temperature', 'optnum'], ['kind', 'Type', 'select', ['openai', 'hermes', 'mock']],
+    ['hermes', 'Hermes instance', 'opt'],
   ],
   hermes: [
     ['name', 'Name', 'text'], ['base_url', 'Base URL (with /v1)', 'text'],
@@ -583,12 +650,17 @@ const SCHEMAS = {
   ],
 };
 
-function field(obj, [key, label, type, extra]) {
+/** One form row. `onSelect` (optional) runs after a dropdown changes, so a
+ *  form can redraw when a choice changes which fields apply. */
+function field(obj, [key, label, type, extra], onSelect) {
   let input;
   if (type === 'bool') {
     input = el('input', { type: 'checkbox', checked: !!obj[key], onchange: (e) => (obj[key] = e.target.checked) });
   } else if (type === 'select') {
-    input = el('select', { onchange: (e) => (obj[key] = typeof extra[0] === 'number' ? Number(e.target.value) : e.target.value) },
+    input = el('select', { onchange: (e) => {
+      obj[key] = typeof extra[0] === 'number' ? Number(e.target.value) : e.target.value;
+      onSelect?.();
+    } },
       ...extra.map((o) => el('option', { value: String(o), text: String(o) })));
     input.value = String(obj[key] ?? extra[0]);
   } else if (type === 'secret') {
@@ -613,12 +685,15 @@ function objectForm(obj, schema) {
   return el('div', {}, ...schema.map((f) => field(obj, f)));
 }
 
+/** Editable list of objects. `schema` is a field list, or a function of the
+ *  item returning one (fields that depend on the item's type). */
 function listEditor(arr, schema, makeNew, noun) {
   const box = el('div');
+  const fieldsFor = (item) => (typeof schema === 'function' ? schema(item) : schema);
   const draw = () => box.replaceChildren(
     ...arr.map((item, i) => el('fieldset', { class: 'item' },
       el('legend', { text: item.name || `New ${noun}` }),
-      ...schema.map((f) => field(item, f)),
+      ...fieldsFor(item).map((f) => field(item, f, draw)),
       el('div', { class: 'row' }, el('button', { class: 'btn btn-quiet btn-danger', type: 'button', text: `Remove ${noun}`,
         onclick: () => { arr.splice(i, 1); draw(); } })))),
     el('button', { class: 'btn', type: 'button', text: `Add ${noun}`, onclick: () => { arr.push(makeNew()); draw(); } }));
@@ -633,50 +708,108 @@ async function saveSettings() {
     toast(failed.length ? `Saved, but SOUL.md sync failed for ${failed.map((f) => f.instance).join(', ')}` : 'Settings saved');
     await reloadMeta();
     S.settings = await api('/api/settings');
+    refreshStatus(); // a new model makes Hermes reload: show it in the pill
   } catch (e) { toast(`Not saved: ${e.message}`); }
 }
 
 const saveButton = () => el('div', { class: 'row' }, el('button', { class: 'btn btn-primary', type: 'button', text: 'Save settings', onclick: saveSettings }));
 
-const TABS = {
-  General: () => {
-    const sel = el('select', { onchange: (e) => (S.settings.ui.default_mode = e.target.value) },
-      ...Object.keys(MODE_HINTS).map((m) => el('option', { value: m, text: MODE_HINTS[m].split(':')[0] })));
-    sel.value = S.settings.ui.default_mode;
-    return el('div', {},
-      el('p', { class: 'form-help', text: 'The mode Gumshoe opens in, on every device. Changing the mode on the search page only lasts until you reload.' }),
-      el('label', { class: 'field' }, el('span', { text: 'Default mode' }), sel),
-      el('p', { class: 'form-help', text: 'Light, dark or automatic colours are set per browser with the theme button at the top right.' }),
-      saveButton());
-  },
-  Engines: () => el('div', {},
-    el('p', { class: 'form-help', text: 'Every enabled engine is queried for each search and the results are merged. A higher weight ranks that engine\'s results higher. SearXNG needs json enabled under search.formats.' }),
+const kindOf = (p) => p.kind || 'openai';
+// A Hermes-type provider has no URL, model or key of its own.
+const providerFields = (p) => SCHEMAS.providers.filter(([k]) =>
+  (kindOf(p) === 'hermes' ? ['name', 'kind', 'hermes'] : SCHEMAS.providers.map(([n]) => n).filter((n) => n !== 'hermes')).includes(k));
+const metaProvider = (name) => (S.meta.providers || []).find((p) => p.name === name) || {};
+
+/** "Who writes answers" + "Model Hermes uses": the main AI choice. */
+function aiChoices() {
+  const cfg = S.settings;
+  const endpoints = cfg.providers.filter((p) => kindOf(p) === 'openai');
+  const hermesProviders = cfg.providers.filter((p) => kindOf(p) === 'hermes');
+  const managed = cfg.hermes.filter((h) => h.managed);
+  const box = el('div');
+  const needsKey = (name) => (metaProvider(name).needs_key ? ' (needs an API key: add it under Advanced → Models)' : '');
+
+  const choice = (p, title, help) => el('label', { class: 'choice' },
+    el('input', { type: 'radio', name: 'ai-provider', value: p.name, checked: cfg.ai.default_provider === p.name,
+      onchange: () => { cfg.ai.default_provider = p.name; draw(); } }),
+    el('b', { text: title }), el('small', { text: help }));
+
+  const draw = () => {
+    const cards = [
+      ...hermesProviders.map((p) => {
+        const inst = cfg.hermes.find((h) => h.name === p.hermes);
+        const own = inst && inst.managed;
+        return choice(p, own ? 'Gumshoe\'s Hermes (recommended)' : `Hermes: ${p.hermes}`,
+          own ? 'Hermes reads the search results and writes the answer. Incognito searches go to a separate throwaway Hermes that keeps nothing.'
+            : 'Answers come from this Hermes instance, which uses its own model.');
+      }),
+      ...endpoints.map((p) => choice(p, `${p.name} directly`,
+        `${p.model || '(no model set)'} at ${hostOf(p.base_url)}, without Hermes.${needsKey(p.name)}`)),
+    ];
+    const parts = [el('h3', { text: 'Who writes answers' }), el('div', { class: 'choices', role: 'radiogroup' }, ...cards)];
+    if (!hermesProviders.length) {
+      parts.push(el('p', { class: 'form-help', text: 'Hermes is not set up as an answerer. Advanced → Models: add a provider with type "hermes" and the Hermes instance name.' }));
+    }
+    if (managed.length && endpoints.length) {
+      const current = managed[0].managed.provider || '';
+      const sel = el('select', { onchange: (e) => managed.forEach((h) => (h.managed.provider = e.target.value || null)) },
+        ...(current ? [] : [el('option', { value: '', text: '(Gumshoe\'s default model)' })]),
+        ...endpoints.map((p) => el('option', { value: p.name, text: `${p.name}: ${p.model}${needsKey(p.name)}` })));
+      sel.value = current;
+      parts.push(el('h3', { text: 'Model Hermes uses' }),
+        el('label', { class: 'field' }, el('span', { text: 'Model' }), sel),
+        el('p', { class: 'form-help', text: 'Used by both of Gumshoe\'s Hermes containers (normal and incognito). The switch applies from your next search; Hermes restarts itself in the background to load it fully, which the status light at the top shows. To add a model or an API key, use Advanced → Models.' }));
+    }
+    box.replaceChildren(...parts);
+  };
+  draw();
+  return box;
+}
+
+function defaultModeField() {
+  const sel = el('select', { onchange: (e) => (S.settings.ui.default_mode = e.target.value) },
+    ...Object.keys(MODE_HINTS).map((m) => el('option', { value: m, text: MODE_HINTS[m].split(':')[0] })));
+  sel.value = S.settings.ui.default_mode;
+  return el('div', {},
+    el('h3', { text: 'Opens in' }),
+    el('label', { class: 'field' }, el('span', { text: 'Default mode' }), sel),
+    el('p', { class: 'form-help', text: 'The mode Gumshoe opens in, on every device. Picking another mode on the search page lasts until you reload. Light or dark colours are set per browser with the button at the top right.' }));
+}
+
+/* Tabs: [name, render, levels]. Simple shows the everyday choices; Advanced
+   adds every field, API keys, and the raw configuration. */
+const TABS = [
+  ['AI', () => el('div', {}, aiChoices(), defaultModeField(),
+    S.settingsLevel === 'advanced' ? el('div', {}, el('h3', { text: 'Answer tuning' }), objectForm(S.settings.ai, SCHEMAS.ai)) : null,
+    saveButton()), ['simple', 'advanced']],
+  ['Search', () => el('div', {},
+    el('p', { class: 'form-help', text: 'Every engine that is on is asked for each search, and the results are merged.' }),
+    el('ul', { class: 'list' }, ...S.settings.engines.map((e) => el('li', {},
+      el('label', { class: 'row' }, el('input', { type: 'checkbox', checked: !!e.enabled, onchange: (ev) => (e.enabled = ev.target.checked) }), ` ${e.name}`),
+      el('span', { class: 'when', text: e.kind })))),
+    el('p', { class: 'form-help', text: 'To add an engine (SearXNG, Brave with an API key) or change weights, switch to Advanced.' }),
+    saveButton()), ['simple']],
+  ['Engines', () => el('div', {},
+    el('p', { class: 'form-help', text: 'Every enabled engine is queried for each search and the results are merged. A higher weight ranks that engine\'s results higher. SearXNG needs json enabled under search.formats. Brave needs an API key.' }),
     listEditor(S.settings.engines, SCHEMAS.engines, () => ({ name: '', kind: 'searxng', enabled: true, weight: 1, base_url: 'http://searxng:8080' }), 'engine'),
-    el('h3', { text: 'Search behaviour' }), objectForm(S.settings.search, SCHEMAS.search), saveButton()),
-  Models: () => {
-    const def = el('select', { onchange: (e) => (S.settings.ai.default_provider = e.target.value || null) },
-      el('option', { value: '', text: '(first in list)' }), ...S.settings.providers.map((p) => el('option', { value: p.name, text: p.name })));
-    def.value = S.settings.ai.default_provider || '';
-    return el('div', {},
-      el('p', { class: 'form-help', text: 'Any OpenAI-compatible endpoint works: llama.cpp\'s llama-server, vLLM, Ollama (/v1), OpenRouter. Mark a provider as running on your hardware to allow it in local-only incognito.' }),
-      listEditor(S.settings.providers, SCHEMAS.providers, () => ({ name: '', base_url: 'http://host.containers.internal:8081/v1', model: '', local: true, use_egress: false, kind: 'openai' }), 'model provider'),
-      el('label', { class: 'field' }, el('span', { text: 'Default model' }), def),
-      objectForm(S.settings.ai, SCHEMAS.ai), saveButton());
-  },
-  Hermes: () => {
+    el('h3', { text: 'Search behaviour' }), objectForm(S.settings.search, SCHEMAS.search), saveButton()), ['advanced']],
+  ['Models', () => el('div', {},
+    el('p', { class: 'form-help', text: 'Model endpoints (type "openai"): any OpenAI-compatible server, such as llama.cpp\'s llama-server, vLLM, Ollama (/v1) or OpenRouter. Put a cloud key in "API key" (stored in gumshoe.toml, never shown again) or name an environment variable. Hermes can use any of these; pick which under AI. A provider of type "hermes" sends answers through that Hermes instance instead.' }),
+    listEditor(S.settings.providers, providerFields, () => ({ name: '', base_url: 'https://openrouter.ai/api/v1', model: '', local: false, use_egress: false, kind: 'openai' }), 'model provider'),
+    saveButton()), ['advanced']],
+  ['Hermes', () => {
     const def = el('select', { onchange: (e) => (S.settings.agent.default_instance = e.target.value || null) },
       el('option', { value: '', text: '(first regular instance)' }), ...S.settings.hermes.map((h) => el('option', { value: h.name, text: h.name })));
     def.value = S.settings.agent.default_instance || '';
     return el('div', {},
-      el('p', { class: 'form-help', text: 'Hermes API servers for Agent mode. "SOUL delivery: file" writes SOUL.md into an instance Gumshoe manages; "system" sends it with each request (works with any Hermes). Mark the incognito instance as throwaway. Wipe-after-use is set under Advanced (hermes.restart).' }),
+      el('p', { class: 'form-help', text: 'Hermes API servers. The two that came with Gumshoe are "managed": Gumshoe writes their config (model, tools) itself, edited under Raw config → managed. To use another Hermes you already run, add it here with its URL and API_SERVER_KEY, and give it Gumshoe\'s MCP endpoint (docs/HERMES.md). "SOUL delivery: system" sends SOUL.md with each request.' }),
       listEditor(S.settings.hermes, SCHEMAS.hermes, () => ({ name: '', base_url: 'http://hermes:8642/v1', kind: 'hermes', ephemeral: false, soul_mode: 'system', seed_results: true }), 'Hermes instance'),
-      el('label', { class: 'field' }, el('span', { text: 'Default instance' }), def),
+      el('label', { class: 'field' }, el('span', { text: 'Agent mode uses' }), def),
       el('label', { class: 'field' }, el('span', { text: 'Agent timeout (s)' }),
         el('input', { type: 'number', value: S.settings.agent.timeout_secs, oninput: (e) => (S.settings.agent.timeout_secs = Number(e.target.value)) })),
       saveButton());
-  },
-  Tunnels: renderTunnels,
-  Privacy: () => {
+  }, ['advanced']],
+  ['Privacy', () => {
     const routes = ['direct', ...S.settings.tunnels.map((t) => t.name)];
     const sel = (value, set, allowNone) => {
       const s = el('select', { onchange: (e) => set(e.target.value || null) },
@@ -691,35 +824,60 @@ const TABS = {
       el('label', { class: 'field' }, el('span', { text: 'Normal-mode route' }), sel(S.settings.egress.default_route, (v) => (S.settings.egress.default_route = v || 'direct'), false)),
       el('label', { class: 'field' }, el('span', { text: 'Keep search history' }),
         el('input', { type: 'checkbox', checked: S.settings.history.enabled, onchange: (e) => (S.settings.history.enabled = e.target.checked) })),
-      el('p', { class: 'form-help', text: 'The incognito gateway (which routes the throwaway Hermes\'s own traffic) is configured in gumshoe.toml under [gateway] and needs a restart to change.' }),
+      S.settingsLevel === 'advanced' ? el('p', { class: 'form-help', text: 'The incognito gateway (which routes the throwaway Hermes\'s own traffic) is configured in gumshoe.toml under [gateway] and needs a restart to change.' }) : null,
       saveButton());
-  },
-  'SOUL.md': renderSoul,
-  Status: renderStatus,
-  Advanced: () => {
+  }, ['simple', 'advanced']],
+  ['Tunnels', renderTunnels, ['simple', 'advanced']],
+  ['SOUL.md', renderSoul, ['simple', 'advanced']],
+  ['Status', renderStatus, ['simple', 'advanced']],
+  ['Raw config', () => {
     const ta = el('textarea', { class: 'code', spellcheck: false });
     ta.value = JSON.stringify(S.settings, null, 2);
     return el('div', {},
-      el('p', { class: 'form-help', text: 'The whole configuration as JSON, for fields without a form (hermes.restart, gateway, mcp, auth). Stored secrets show as a placeholder and are kept unless you replace them.' }),
+      el('p', { class: 'form-help', text: 'The whole configuration as JSON, for fields without a form (hermes.managed, hermes.restart, gateway, mcp, auth). Stored secrets show as a placeholder and are kept unless you replace them.' }),
       ta,
       el('div', { class: 'row' }, el('button', { class: 'btn btn-primary', type: 'button', text: 'Save raw settings', onclick: async () => {
         try { S.settings = JSON.parse(ta.value); } catch (e) { toast(`Not valid JSON: ${e.message}`); return; }
         await saveSettings();
       } })));
-  },
-};
+  }, ['advanced']],
+];
 
-async function renderSettings(body) {
+async function renderSettings(body, startTab) {
   S.settings = await api('/api/settings');
   const panel = el('div');
-  const buttons = Object.keys(TABS).map((name) => el('button', { type: 'button', role: 'tab', text: name, onclick: () => show(name) }));
+  const tablist = el('div', { class: 'tabs', role: 'tablist' });
+  let active = startTab || 'AI';
   const show = async (name) => {
-    buttons.forEach((b) => b.setAttribute('aria-selected', String(b.textContent === name)));
+    active = name;
+    tablist.querySelectorAll('button').forEach((b) => b.setAttribute('aria-selected', String(b.textContent === name)));
     panel.replaceChildren(el('p', { class: 'status busy', text: 'Loading…' }));
-    try { panel.replaceChildren(await TABS[name]()); } catch (e) { panel.replaceChildren(el('p', { class: 'notice error', text: e.message })); }
+    const tab = TABS.find(([n]) => n === name);
+    try { panel.replaceChildren(await tab[1]()); } catch (e) { panel.replaceChildren(el('p', { class: 'notice error', text: e.message })); }
   };
-  body.replaceChildren(el('div', { class: 'tabs', role: 'tablist' }, ...buttons), panel);
-  show('General');
+  const drawTabs = () => {
+    const tabs = TABS.filter(([, , levels]) => levels.includes(S.settingsLevel));
+    if (!tabs.some(([n]) => n === active)) active = 'AI';
+    tablist.replaceChildren(...tabs.map(([name]) => el('button', { type: 'button', role: 'tab', text: name, onclick: () => show(name) })));
+    show(active);
+  };
+  const levelBtn = (level, text) => el('button', { type: 'button', text, 'aria-pressed': String(S.settingsLevel === level),
+    onclick: (e) => {
+      S.settingsLevel = level;
+      e.target.parentNode.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b === e.target)));
+      hint.textContent = LEVEL_HINTS[level];
+      drawTabs();
+    } });
+  const LEVEL_HINTS = {
+    simple: 'The everyday choices. API keys and every other field are under Advanced.',
+    advanced: 'Every field, including API keys, model endpoints, Hermes instances and the raw configuration.',
+  };
+  const hint = el('p', { text: LEVEL_HINTS[S.settingsLevel] });
+  body.replaceChildren(
+    el('div', { class: 'settings-level' }, hint,
+      el('div', { class: 'segmented', role: 'group', 'aria-label': 'Settings detail' }, levelBtn('simple', 'Simple'), levelBtn('advanced', 'Advanced'))),
+    tablist, panel);
+  drawTabs();
 }
 
 async function renderTunnels() {
@@ -820,15 +978,61 @@ async function renderSoul() {
 }
 
 async function renderStatus() {
-  const st = await api('/api/status');
+  await refreshStatus();
+  const st = S.status;
+  if (!st) return el('p', { class: 'notice error', text: 'Could not read the status from Gumshoe.' });
+  const box = el('div');
+
+  // Who answers, in words.
+  let who;
+  if (!st.ai) who = 'No AI is set up. Choose one under AI.';
+  else if (st.ai.kind === 'hermes') {
+    const m = st.ai.model ? ` using ${st.ai.model.name} (${st.ai.model.model}${st.ai.model.local ? ', on your hardware' : ''})` : '';
+    who = `Quick answers and Deep dives come from Hermes (${st.ai.instance})${m}. Incognito searches use ${st.ai.incognito_instance || 'the same instance'}.`;
+  } else {
+    who = `Quick answers and Deep dives come straight from ${st.ai.provider}${st.ai.model ? ` (${st.ai.model.model})` : ''}, not Hermes.`;
+  }
+  const agent = st.agent_instance ? ` Agent mode uses ${st.agent_instance}.` : '';
+
+  const hermesRows = st.hermes.map((h) => {
+    const s = hermesState(h);
+    const why = s.why || (h.model ? `Model ${h.model} loaded. Key accepted.` : 'Key accepted.');
+    return el('li', {}, el('span', { class: `state ${s.state}`, text: s.word }),
+      el('span', { class: 'what', text: `${h.name}${h.ephemeral ? ' (incognito, throwaway)' : ''}` }),
+      el('span', { class: 'why', text: why }));
+  });
+
+  // Full check: runs `gumshoe doctor` server-side.
+  const checks = el('div');
+  const run = el('button', { class: 'btn', type: 'button', text: 'Run full check', onclick: async () => {
+    run.disabled = true;
+    checks.replaceChildren(el('p', { class: 'status busy', text: 'Checking. Each Hermes runs a real search through Gumshoe, so this can take a minute…' }));
+    try {
+      const r = await api('/api/doctor', { method: 'POST' });
+      checks.replaceChildren(el('ul', { class: 'health' }, ...r.checks.map((c) => el('li', {},
+        el('span', { class: `state ${c.status}`, text: { pass: 'Pass', warn: 'Warning', fail: 'Fail' }[c.status] }),
+        el('span', { class: 'what', text: c.name }),
+        el('span', { class: 'why', text: c.detail })))));
+    } catch (e) { checks.replaceChildren(el('p', { class: 'notice error', text: e.message })); }
+    run.disabled = false;
+    refreshStatus();
+  } });
+
   const gw = st.gateway.state === 'open' ? `open, routing through ${st.gateway.route}` : st.gateway.state;
-  return el('div', {},
+  box.append(
+    el('h3', { text: 'Who answers' }),
+    el('p', { class: 'form-help', text: who + agent }),
+    el('h3', { text: 'Hermes' }),
+    st.hermes.length ? el('ul', { class: 'health' }, ...hermesRows) : el('p', { class: 'form-help', text: 'No Hermes instance is configured.' }),
+    el('div', { class: 'row' }, run, el('button', { class: 'btn btn-quiet', type: 'button', text: 'Refresh', onclick: async () => box.replaceWith(await renderStatus()) })),
+    el('p', { class: 'form-help', text: 'Run full check asks the model and each Hermes to do real work (Hermes must call Gumshoe\'s search tool), the same as "gumshoe doctor" on the server.' }),
+    checks,
+    el('h3', { text: 'Connections' }),
     el('ul', { class: 'list' },
       el('li', {}, el('span', { text: 'Incognito gateway' }), el('span', { text: gw })),
-      el('li', {}, el('span', { text: 'Running WireGuard tunnels' }), el('span', { text: st.tunnels_active.join(', ') || 'none' })),
-      ...st.hermes.map((h) => el('li', {}, el('span', { text: `Hermes: ${h.name}` }),
-        el('span', { class: h.healthy ? 'ok' : 'bad', text: h.healthy ? 'healthy' : `unreachable${h.detail ? ` (${h.detail})` : ''}` })))),
+      el('li', {}, el('span', { text: 'Running WireGuard tunnels' }), el('span', { text: st.tunnels_active.join(', ') || 'none' }))),
     el('p', { class: 'form-help', text: `Gumshoe ${S.meta.version}` }));
+  return box;
 }
 
 // ── Boot ───────────────────────────────────────────────────────────────────
@@ -866,6 +1070,8 @@ async function init() {
   $('copy-btn').addEventListener('click', copyAnswer);
   document.querySelectorAll('[data-drawer]').forEach((b) => b.addEventListener('click', () => openDrawer(b.dataset.drawer)));
   $('drawer-close').addEventListener('click', closeDrawer);
+  $('ai-pill').addEventListener('click', () => openDrawer('settings', 'Status'));
+  refreshStatus();
   $('scrim').addEventListener('click', closeDrawer); // click outside the panel closes it
   $('brand').addEventListener('click', (e) => { e.preventDefault(); history.replaceState(null, '', S.incognito ? `${BASE}/incognito` : `${BASE}/`); goHome(); });
   document.addEventListener('keydown', (e) => {

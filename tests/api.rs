@@ -373,3 +373,98 @@ async fn theme_script_is_served_and_allowed_by_csp() {
     let (_, _, html) = send(&app, get("/")).await;
     assert!(html.contains("/assets/theme.js") && !html.contains("<script>"), "no inline scripts (CSP)");
 }
+
+/// Quick answers go through Gumshoe's Hermes by default: the request asks
+/// for the selected model route and tells Hermes not to run tools, the
+/// stream says who answered, and /api/status reports the instance's health.
+#[tokio::test]
+async fn hermes_answers_quick_searches_and_reports_status() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let hermes = MockServer::start().await;
+    Mock::given(method("GET")).and(path("/health")).respond_with(ResponseTemplate::new(200)).mount(&hermes).await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": "hermes-agent"}, {"id": "local"}]})),
+        )
+        .mount(&hermes)
+        .await;
+    let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"Hermes says hi [1]\"}}]}\n\ndata: [DONE]\n\n";
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200).insert_header("content-type", "text/event-stream").set_body_string(sse),
+        )
+        .mount(&hermes)
+        .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = demo_config(dir.path());
+    cfg.providers.push(gumshoe::config::ProviderConfig {
+        name: "local".into(),
+        base_url: "http://model.invalid/v1".into(),
+        model: "qwen".into(),
+        api_key: None,
+        api_key_env: None,
+        local: true,
+        temperature: None,
+        kind: gumshoe::config::ProviderKind::Openai,
+        use_egress: false,
+        hermes: None,
+    });
+    let h = &mut cfg.hermes[0];
+    h.kind = gumshoe::config::HermesKind::Hermes;
+    h.ephemeral = false;
+    h.base_url = format!("{}/v1", hermes.uri());
+    h.api_key = Some("hermes-key-0123456789".into());
+    h.managed = Some(gumshoe::config::ManagedHermes {
+        seed_dir: "hermes-seed".into(),
+        provider: Some("local".into()),
+        mcp_url: "http://gumshoe:8080/mcp".into(),
+        context_length: None,
+    });
+    cfg.validate().unwrap();
+    let (app, _) = app(cfg);
+
+    let (status, _, body) = send(&app, post_json("/api/answer", json!({"query": "rust", "mode": "quick"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let evs = events(&body);
+    let backend = evs.iter().find(|e| e["type"] == "backend").expect("backend event");
+    assert_eq!(backend["label"], "Hermes (demo-hermes) using local");
+    let answer: String = evs.iter().filter(|e| e["type"] == "delta").map(|e| e["text"].as_str().unwrap()).collect();
+    assert_eq!(answer, "Hermes says hi [1]");
+
+    let reqs = hermes.received_requests().await.unwrap();
+    let chat = reqs.iter().find(|r| r.url.path() == "/v1/chat/completions").expect("Hermes was asked");
+    assert_eq!(chat.headers["authorization"], "Bearer hermes-key-0123456789");
+    let sent: Value = serde_json::from_slice(&chat.body).unwrap();
+    assert_eq!(sent["model"], "local", "asks for the selected model route");
+    assert!(sent["messages"][0]["content"].as_str().unwrap().contains("do not call any tools"));
+    // The generated Hermes config defines that route.
+    let yaml = std::fs::read_to_string(dir.path().join("hermes-seed/config.yaml")).unwrap();
+    assert!(yaml.contains("\"local\": {model: \"qwen\""), "{yaml}");
+    assert!(dir.path().join("hermes-seed/run.sh").exists());
+
+    let (_, _, body) = send(&app, get("/api/status")).await;
+    let st: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(st["ai"]["kind"], "hermes");
+    assert_eq!(st["ai"]["model"]["name"], "local");
+    let probe = &st["hermes"][0];
+    assert_eq!((probe["reachable"].as_bool(), probe["key_ok"].as_bool()), (Some(true), Some(true)));
+    assert_eq!(probe["model_loaded"], true);
+}
+
+#[tokio::test]
+async fn doctor_runs_from_the_ui() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = app(demo_config(dir.path()));
+    // Mutating (it writes Hermes seeds and calls models): CSRF header required.
+    let (status, _, _) = send(&app, Request::post("/api/doctor").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, body) = send(&app, post_json("/api/doctor", json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let v: Value = serde_json::from_str(&body).unwrap();
+    let checks = v["checks"].as_array().unwrap();
+    assert!(checks.iter().any(|c| c["name"] == "engine demo-web" && c["status"] == "pass"), "{body}");
+}

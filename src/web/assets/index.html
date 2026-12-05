@@ -31,6 +31,9 @@
         <span class="lamp" aria-hidden="true"></span>
         <span>Incognito</span>
       </label>
+      <button class="ai-pill" type="button" id="ai-pill" data-state="unknown" title="AI status">
+        <span class="dot" aria-hidden="true"></span><span id="ai-pill-text">Hermes</span>
+      </button>
       <button class="btn btn-quiet" type="button" data-drawer="history" id="history-btn">History</button>
       <button class="btn btn-quiet" type="button" data-drawer="saved" id="saved-btn">Saved</button>
       <button class="btn btn-quiet" type="button" data-drawer="settings">Settings</button>
@@ -45,14 +48,14 @@
       <label><input type="radio" name="mode" value="deep"><span>Deep dive</span></label>
       <label><input type="radio" name="mode" value="agent"><span>Agent</span></label>
     </div>
-    <label class="pick" id="provider-pick">Model <select id="provider"></select></label>
-    <label class="pick" id="instance-pick" hidden>Hermes <select id="instance"></select></label>
-    <label class="pick">Route <select id="tunnel"></select></label>
+    <!-- Which AI answers is a setting (Settings → AI), not a per-search choice.
+         The route menu only appears once a tunnel exists. -->
+    <label class="pick" id="route-pick" hidden>Route <select id="tunnel"></select></label>
   </div>
 
   <div class="night-banner" role="status">
     <strong>Incognito.</strong> This search is not saved to history and the page keeps nothing after you close it.
-    Searches go out through the route you pick, and agent searches use a throwaway Hermes.
+    Searches go out through the route you pick, and AI answers come from a separate, throwaway Hermes.
   </div>
 
   <main id="main">
@@ -77,7 +80,7 @@
     </div>
 
     <aside class="rail" id="rail" hidden>
-      <section id="route-box"><p class="route" id="route"></p></section>
+      <section id="route-box"><p class="route" id="route"></p><p class="route" id="backend" hidden></p></section>
       <section id="sources-box" hidden><h2>Sources</h2><ol class="sources" id="sources"></ol></section>
       <section id="steps-box" hidden><h2>Agent steps</h2><ol class="steps" id="steps"></ol></section>
     </aside>

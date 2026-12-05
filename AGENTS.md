@@ -24,7 +24,8 @@ browser ─POST /api/answer─► web/api.rs::answer
                             ai::run()                 ← streams AnswerEvent over SSE
                               ├─ egress::EgressManager::route()   direct / socks / http / wireguard
                               ├─ search::search_all()             engines in parallel → RRF merge
-                              ├─ quick / deep (ai/mod.rs)         llm::ChatEndpoint or llm::mock
+                              ├─ quick / deep (ai/mod.rs)         ai::Backend: a Hermes instance (default,
+                              │                                   provider kind "hermes"), an endpoint, or the mock
                               └─ hermes::run_agent()              Hermes API server, tool steps
 Hermes ─POST /mcp─► mcp.rs   (web_search, fetch_page; token decides normal vs incognito route)
 ephemeral Hermes ─HTTP(S)_PROXY─► egress/gateway.rs (open only while an incognito run holds a Lease)
@@ -35,7 +36,7 @@ ephemeral Hermes ─HTTP(S)_PROXY─► egress/gateway.rs (open only while an in
 | Path | Responsibility |
 |---|---|
 | `src/main.rs` | CLI: `serve`, `init-config`, `doctor`, `hash-password`, `gen-token`, `check-config`; starts the gateway listener |
-| `src/doctor.rs` | `gumshoe doctor`: end-to-end checks (engines, model, Hermes API, agent → MCP round trip) |
+| `src/doctor.rs` | `gumshoe doctor` and `POST /api/doctor`: end-to-end checks (engines, model, Hermes API, agent → MCP round trip); `probe_hermes` also feeds `/api/status` (the header pill) |
 | `src/config.rs` | Every setting, defaults, validation, secret redaction for the browser |
 | `src/state.rs` | `AppState` (shared): config snapshotting, settings updates |
 | `src/policy.rs` | **Request → Plan. Incognito rules R1–R5.** Pure function, heavily tested |
@@ -44,7 +45,7 @@ ephemeral Hermes ─HTTP(S)_PROXY─► egress/gateway.rs (open only while an in
 | `src/ai/fetch.rs` | Page fetching + **SSRF guard** |
 | `src/search/` | Engines (`duckduckgo`, `searxng`, `brave`, `mock`) and RRF merging |
 | `src/llm/` | OpenAI-compatible client, SSE parser, `<think>` filter, demo mock model |
-| `src/hermes/` | Agent runs, SOUL.md storage/sync, container restart (wipe); `managed.rs` generates the bundled Hermes containers' `config.yaml` |
+| `src/hermes/` | Agent runs, SOUL.md storage/sync, container restart (wipe); `managed.rs` generates the bundled Hermes containers' `config.yaml` (with one `model_routes` entry per model endpoint) and `run.sh` (restarts Hermes when that config changes) |
 | `src/egress/` | Routes, reqwest clients, wireproxy supervisor, WireGuard config sanitiser, incognito gateway |
 | `src/mcp.rs` | MCP server (Streamable HTTP, JSON responses) |
 | `src/store.rs` | SQLite history + saved answers (normal mode only) |
@@ -81,7 +82,8 @@ Security:
 
 - **Add a search engine:** new `src/search/<name>.rs` with `pub async fn search(&EngineConfig, &reqwest::Client, &SearchQuery) -> anyhow::Result<Vec<RawResult>>`, add a variant to `EngineKind`, a match arm in `search::run_engine`, the option in `SCHEMAS.engines` in `app.js`, and a wiremock test.
 - **Add an answer mode:** variant in `policy::Mode`, branch in `ai::run`, prompts in `prompts.rs`, a `MockTask` so demo mode works, a radio button in `index.html`.
-- **Change the SSE protocol:** `ai::AnswerEvent` and `handleEvent` in `app.js` must change together; `tests/api.rs` parses the stream.
+- **Change the SSE protocol:** `ai::AnswerEvent`, `handleEvent` in `app.js` and `site/demo-backend.js` must change together; `tests/api.rs` parses the stream.
+- **Who answers:** `ai.default_provider` names a provider. `kind = "hermes"` providers (the default, added by `Config::normalize` to older configs) answer through a Hermes instance chosen in `policy::pick_instance` (the ephemeral one in incognito, same rules R4/R5 as Agent mode). Hermes's own model is `managed.provider`, sent per request as the `model` alias (`hermes::extra_body`).
 - **Add a setting:** field in `config.rs` (with `#[serde(default)]` semantics), document it in `gumshoe.example.toml` (a test parses that file), expose it in `app.js` or leave it to Settings → Advanced.
 
 ## Style

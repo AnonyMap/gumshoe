@@ -20,6 +20,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MODEL = "mock-model"
+NAME = "mock"  # --name: shows which endpoint answered
 
 
 def decide(body):
@@ -32,7 +33,7 @@ def decide(body):
     last = tool_results[-1]["content"] if tool_results else "no tool was called"
     if isinstance(last, list):
         last = json.dumps(last)
-    return {"text": "MOCK ANSWER based on: " + str(last)[:160].replace("\n", " ")}
+    return {"text": f"MOCK ANSWER from {NAME} based on: " + str(last)[:160].replace("\n", " ")}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -93,6 +94,8 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8081)
+    ap.add_argument("--name", default="mock")
     a = ap.parse_args()
+    NAME = a.name
     print(f"mock_llm listening on {a.host}:{a.port}", flush=True)
     ThreadingHTTPServer((a.host, a.port), Handler).serve_forever()

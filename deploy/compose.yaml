@@ -23,9 +23,10 @@ x-hermes: &hermes
   image: docker.io/nousresearch/hermes-agent:${HERMES_IMAGE_TAG:-latest}
   restart: unless-stopped
   # Keep the image's ENTRYPOINT (s6 /init). The command runs as the hermes
-  # user after the image's bootstrap: copy Gumshoe's generated config in,
-  # then start the gateway (which serves the OpenAI-compatible API on 8642).
-  command: ["sh", "-c", "cp /seed/config.yaml /opt/data/config.yaml && cp /seed/SOUL.md /opt/data/SOUL.md && exec hermes gateway run"]
+  # user after the image's bootstrap. run.sh (written by Gumshoe into the seed
+  # dir) copies Gumshoe's generated config in, starts the gateway (the
+  # OpenAI-compatible API on 8642) and restarts it when Settings change it.
+  command: ["sh", "/seed/run.sh"]
   depends_on: [gumshoe]
   extra_hosts:
     - "host.containers.internal:host-gateway"
