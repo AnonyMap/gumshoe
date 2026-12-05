@@ -154,10 +154,19 @@ async fn check_engines(state: &SharedState, cfg: &Config) -> Vec<Check> {
         Err(e) => return vec![Check::fail("default route", format!("{}: {e}", cfg.egress.default_route))],
     };
     let mut out = Vec::new();
+    let direct = match state.egress.client_for(&ProxyTarget::Direct).await {
+        Ok(c) => c,
+        Err(e) => return vec![Check::fail("direct egress", format!("{e}"))],
+    };
     for engine in cfg.engines.iter().filter(|e| e.enabled) {
-        let outcome =
-            search::search_all(std::slice::from_ref(engine), &cfg.search, &route.client, "open source search engine")
-                .await;
+        let outcome = search::search_all(
+            std::slice::from_ref(engine),
+            &cfg.search,
+            &route.client,
+            &direct,
+            "open source search engine",
+        )
+        .await;
         let name = format!("engine {}", engine.name);
         out.push(match (outcome.results.len(), outcome.errors.first()) {
             (n, _) if n > 0 => Check::pass(name, format!("{n} results")),

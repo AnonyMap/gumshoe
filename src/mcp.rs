@@ -29,8 +29,8 @@ use serde_json::{Value, json};
 
 use crate::ai::fetch;
 use crate::config::{Config, resolve_secret};
-use crate::egress::RouteHandle;
 use crate::egress::gateway::GatewayRoute;
+use crate::egress::{ProxyTarget, RouteHandle};
 use crate::search;
 use crate::state::SharedState;
 
@@ -200,7 +200,12 @@ async fn call_tool(
             let query = query.ok_or_else(|| ToolError::InvalidParams("query is required".into()))?;
             let max = args.get("max_results").and_then(Value::as_u64).unwrap_or(8).clamp(1, 20) as usize;
             let route = route_for(state, cfg, ctx).await?;
-            let outcome = search::search_all(&cfg.engines, &cfg.search, &route.client, query).await;
+            // Direct client for local engines (see search_all).
+            let direct = match state.egress.client_for(&ProxyTarget::Direct).await {
+                Ok(c) => c,
+                Err(e) => return Err(ToolError::Failed(format!("direct egress: {e}"))),
+            };
+            let outcome = search::search_all(&cfg.engines, &cfg.search, &route.client, &direct, query).await;
             if outcome.results.is_empty() {
                 let why = outcome
                     .errors

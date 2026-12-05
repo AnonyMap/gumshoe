@@ -87,6 +87,7 @@ pub async fn search_all(
     engines: &[EngineConfig],
     settings: &SearchConfig,
     client: &reqwest::Client,
+    local_client: &reqwest::Client,
     text: &str,
 ) -> SearchOutcome {
     let started = Instant::now();
@@ -100,8 +101,14 @@ pub async fn search_all(
     let enabled: Vec<&EngineConfig> = engines.iter().filter(|e| e.enabled).collect();
     let futures = enabled.iter().map(|e| {
         let q = &q;
+        // A local engine endpoint (the bundled SearXNG, or any loopback /
+        // container address) cannot be reached through a VPN exit, so its
+        // traffic always uses the direct client, whatever the search route is.
+        // External engines still follow the route — a failing tunnel stays an
+        // error (egress invariant 4), never a silent fallback.
+        let cl = if crate::egress::is_local_url(e.base_url.as_deref().unwrap_or("")) { local_client } else { client };
         async move {
-            let r = tokio::time::timeout(timeout, run_engine(e, client, q)).await;
+            let r = tokio::time::timeout(timeout, run_engine(e, cl, q)).await;
             let r = match r {
                 Ok(inner) => inner,
                 Err(_) => Err(anyhow::anyhow!("timed out after {}s", timeout.as_secs())),
@@ -302,7 +309,7 @@ mod tests {
             },
         ];
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let out = search_all(&engines, &SearchConfig::default(), &client, "rust").await;
+        let out = search_all(&engines, &SearchConfig::default(), &client, &client, "rust").await;
         assert!(!out.results.is_empty());
         assert_eq!(out.errors.len(), 1);
         assert_eq!(out.errors[0].engine, "broken-searx");

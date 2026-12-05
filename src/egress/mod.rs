@@ -160,6 +160,29 @@ pub fn build_client(target: &ProxyTarget, user_agent: &str, follow_redirects: bo
     Ok(b.build()?)
 }
 
+/// True when a URL points at something only reachable from this machine or
+/// its container network: loopback, `localhost`, a private/link-local IP, or a
+/// single-label DNS name (container-internal, e.g. `searxng`). Such endpoints
+/// cannot be reached through a VPN exit, so engine traffic to them must always
+/// use the direct route instead of the search's tunnel.
+pub fn is_local_url(url: &str) -> bool {
+    let Ok(u) = url::Url::parse(url) else { return false };
+    let Some(host) = u.host_str() else { return false };
+    let host = host.trim_matches(['[', ']']);
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let host = host.strip_prefix("::ffff:").unwrap_or(host);
+    if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+        return ip.is_loopback() || ip.is_private() || ip.is_link_local();
+    }
+    if let Ok(ip) = host.parse::<std::net::Ipv6Addr>() {
+        return ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00;
+    }
+    // Single-label hostname: container DNS name (`searxng`), never a public host.
+    !host.contains('.')
+}
+
 /// `socks5://user:pass@host:port` (or `socks5h://`) → [`ProxyTarget::Socks5`].
 pub fn parse_socks_url(raw: &str) -> anyhow::Result<ProxyTarget> {
     let parsed = url::Url::parse(raw).map_err(|e| anyhow::anyhow!("bad SOCKS URL: {e}"))?;
@@ -201,6 +224,20 @@ pub async fn check_ip(route: &RouteHandle, ip_check_url: &str) -> anyhow::Result
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn is_local_url_classifies_hosts() {
+        assert!(is_local_url("http://searxng:8080/search"));
+        assert!(is_local_url("http://localhost:8080/v1"));
+        assert!(is_local_url("http://127.0.0.1:8080"));
+        assert!(is_local_url("http://192.168.88.22:3000"));
+        assert!(is_local_url("http://10.0.0.5"));
+        assert!(is_local_url("http://[::1]:8080"));
+        assert!(!is_local_url("https://api.deepinfra.com/v1/openai"));
+        assert!(!is_local_url("https://html.duckduckgo.com/html"));
+        assert!(!is_local_url("https://api.search.brave.com/res/v1/web/search"));
+    }
+
     use std::sync::{Arc, Mutex as StdMutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
