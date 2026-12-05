@@ -207,7 +207,10 @@ args=()
 [[ -n "$DEFAULT_MODE" ]] && args+=(--default-mode "$DEFAULT_MODE")
 [[ $NO_PASSWORD == 1 ]] && args+=(--auth none)
 [[ $NO_PASSWORD == 0 && -n "$PASSWORD" ]] && args+=(--auth password)
-run_gumshoe init-config "${args[@]}"
+key_env=()
+[[ -n "$MODEL_KEY" ]] && key_env=(-e "MODEL_API_KEY=$MODEL_KEY")
+# init-config also writes data/hermes-seed*/ (the Hermes containers mount them).
+$ENGINE run --rm "${key_env[@]}" -v "$DEPLOY/data:/data:z" "$IMAGE" init-config "${args[@]}"
 if [[ $SEARXNG == 1 ]]; then
   mkdir -p "$DEPLOY/searxng"
   [[ -f "$DEPLOY/searxng/settings.yml" ]] || cp "$DEPLOY/searxng.settings.yml" "$DEPLOY/searxng/settings.yml"
