@@ -1,0 +1,352 @@
+//! End-to-end tests of the HTTP API, run in-process against the real router
+//! with demo (mock) backends. These pin down the user-visible guarantees:
+//! auth, CSRF, incognito never recording, secret redaction, MCP behaviour.
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+use gumshoe::auth;
+use gumshoe::config::{AuthMode, Config};
+use gumshoe::egress::ProxyTarget;
+use gumshoe::state::{AppState, SharedState};
+
+const MCP_TOKEN: &str = "mcp-normal-token";
+const MCP_INCOGNITO_TOKEN: &str = "mcp-incognito-token";
+
+fn demo_config(dir: &std::path::Path) -> Config {
+    let mut c = Config::demo(dir.to_path_buf());
+    c.mcp.token = Some(MCP_TOKEN.into());
+    c.mcp.incognito_token = Some(MCP_INCOGNITO_TOKEN.into());
+    c.gateway.enabled = true;
+    c.gateway.token = Some("gw".into());
+    c
+}
+
+fn app(cfg: Config) -> (Router, SharedState) {
+    let state = AppState::build(cfg, None, true, true).unwrap();
+    (gumshoe::web::router(state.clone()), state)
+}
+
+async fn send(app: &Router, req: Request<Body>) -> (StatusCode, axum::http::HeaderMap, String) {
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, headers, String::from_utf8_lossy(&body).into_owned())
+}
+
+fn get(path: &str) -> Request<Body> {
+    Request::get(path).body(Body::empty()).unwrap()
+}
+
+fn post_json(path: &str, body: Value) -> Request<Body> {
+    Request::post(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-gumshoe", "1")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+/// Parse an SSE body into its JSON events.
+fn events(body: &str) -> Vec<Value> {
+    body.split("\n\n")
+        .filter_map(|block| block.lines().find_map(|l| l.strip_prefix("data: ")).map(str::to_string))
+        .filter_map(|d| serde_json::from_str(&d).ok())
+        .collect()
+}
+
+#[tokio::test]
+async fn index_has_strict_security_headers() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = app(demo_config(dir.path()));
+    let (status, headers, body) = send(&app, get("/")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("gumshoe"));
+    assert_eq!(headers["cache-control"], "no-store");
+    assert_eq!(headers["referrer-policy"], "no-referrer");
+    let csp = headers["content-security-policy"].to_str().unwrap();
+    assert!(csp.contains("script-src 'self'") && !csp.contains("unsafe-inline"));
+    let (status, headers, _) = send(&app, get("/assets/app.js")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers["content-type"].to_str().unwrap().starts_with("text/javascript"));
+}
+
+#[tokio::test]
+async fn password_auth_flow() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = demo_config(dir.path());
+    cfg.auth.mode = AuthMode::Password;
+    cfg.auth.password_hash = Some(auth::hash_password("hunter2hunter2").unwrap());
+    let (app, _) = app(cfg);
+
+    assert_eq!(send(&app, get("/api/meta")).await.0, StatusCode::UNAUTHORIZED);
+    let (status, headers, _) = send(&app, get("/")).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(headers["location"], "/login");
+    // Health and assets stay reachable.
+    assert_eq!(send(&app, get("/healthz")).await.0, StatusCode::OK);
+    assert_eq!(send(&app, get("/assets/style.css")).await.0, StatusCode::OK);
+
+    let login = |pw: &str| {
+        Request::post("/login")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(format!("password={pw}")))
+            .unwrap()
+    };
+    assert_eq!(send(&app, login("wrong")).await.0, StatusCode::UNAUTHORIZED);
+    let (status, headers, _) = send(&app, login("hunter2hunter2")).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let cookie = headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string();
+    assert!(headers[header::SET_COOKIE].to_str().unwrap().contains("HttpOnly"));
+
+    let authed = Request::get("/api/meta").header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+    assert_eq!(send(&app, authed).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn proxy_auth_requires_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = demo_config(dir.path());
+    cfg.auth.mode = AuthMode::Proxy;
+    let (app, _) = app(cfg);
+    assert_eq!(send(&app, get("/api/meta")).await.0, StatusCode::UNAUTHORIZED);
+    let req = Request::get("/api/meta").header("Remote-User", "me").body(Body::empty()).unwrap();
+    assert_eq!(send(&app, req).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn mutating_api_calls_need_csrf_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = app(demo_config(dir.path()));
+    let req = Request::post("/api/answer")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({"query": "x", "mode": "results"}).to_string()))
+        .unwrap();
+    assert_eq!(send(&app, req).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn quick_answer_streams_sources_and_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = app(demo_config(dir.path()));
+    let (status, headers, body) = send(&app, post_json("/api/answer", json!({"query": "rust", "mode": "quick"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["x-accel-buffering"], "no");
+    let evs = events(&body);
+    let types: Vec<&str> = evs.iter().map(|e| e["type"].as_str().unwrap()).collect();
+    assert!(types.contains(&"results") && types.contains(&"sources"));
+    assert_eq!(types.last(), Some(&"done"));
+    let answer: String = evs.iter().filter(|e| e["type"] == "delta").map(|e| e["text"].as_str().unwrap()).collect();
+    assert!(answer.contains("[1]"), "{answer}");
+}
+
+#[tokio::test]
+async fn incognito_never_records_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, state) = app(demo_config(dir.path()));
+
+    for mode in ["results", "quick", "deep", "agent"] {
+        let (status, _, body) = send(
+            &app,
+            post_json("/api/answer", json!({"query": format!("secret {mode}"), "mode": mode, "incognito": true})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(events(&body).last().unwrap()["type"], "done", "{mode}: {body}");
+    }
+    let (_, _, _) =
+        send(&app, post_json("/api/search", json!({"query": "secret search", "mode": "results", "incognito": true})))
+            .await;
+    assert!(state.store.history(100, None).unwrap().is_empty(), "incognito wrote history");
+
+    send(&app, post_json("/api/answer", json!({"query": "public", "mode": "results"}))).await;
+    let h = state.store.history(100, None).unwrap();
+    assert_eq!(h.len(), 1);
+    assert_eq!(h[0].query, "public");
+
+    // The incognito route event is flagged so the UI can show it.
+    let (_, _, body) =
+        send(&app, post_json("/api/answer", json!({"query": "q", "mode": "results", "incognito": true}))).await;
+    assert!(events(&body).iter().any(|e| e["type"] == "route" && e["incognito"] == true));
+}
+
+#[tokio::test]
+async fn incognito_answers_cannot_be_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, state) = app(demo_config(dir.path()));
+    let body = json!({"query": "q", "mode": "quick", "answer": "a", "sources": [], "incognito": true});
+    assert_eq!(send(&app, post_json("/api/saved", body)).await.0, StatusCode::FORBIDDEN);
+    let body = json!({"query": "q", "mode": "quick", "answer": "a", "sources": []});
+    assert_eq!(send(&app, post_json("/api/saved", body)).await.0, StatusCode::CREATED);
+    assert_eq!(state.store.saved(10).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn policy_errors_are_400_with_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = demo_config(dir.path());
+    cfg.incognito.require_tunnel = true;
+    let (app, _) = app(cfg);
+    let (status, _, body) =
+        send(&app, post_json("/api/answer", json!({"query": "q", "mode": "results", "incognito": true}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("requires a tunnel"));
+}
+
+#[tokio::test]
+async fn settings_never_expose_secrets_and_keep_them_on_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = demo_config(dir.path());
+    cfg.providers[0].api_key = Some("sk-very-secret".into());
+    let (app, state) = app(cfg);
+    let (status, _, body) = send(&app, get("/api/settings")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!body.contains("sk-very-secret") && !body.contains(MCP_TOKEN));
+
+    // Round-trip the redacted settings with one harmless change.
+    let mut v: Value = serde_json::from_str(&body).unwrap();
+    v["search"]["max_results"] = json!(7);
+    let req = Request::put("/api/settings")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-gumshoe", "1")
+        .body(Body::from(v.to_string()))
+        .unwrap();
+    let (status, _, body) = send(&app, req).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let now = state.config();
+    assert_eq!(now.search.max_results, 7);
+    assert_eq!(now.providers[0].api_key.as_deref(), Some("sk-very-secret"));
+    assert_eq!(now.mcp.token.as_deref(), Some(MCP_TOKEN));
+}
+
+#[tokio::test]
+async fn wireguard_upload_stores_privately_and_redacts() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, state) = app(demo_config(dir.path()));
+    let conf = "[Interface]\nPrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nAddress = 10.0.0.2/32\nDNS = 10.0.0.1\nPostUp = echo hi\n\n[Peer]\nPublicKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\nEndpoint = 198.51.100.1:51820\nAllowedIPs = 0.0.0.0/0\n";
+    let (status, _, body) =
+        send(&app, post_json("/api/tunnels/wireguard", json!({"name": "vpn-1", "config": conf}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.contains("AAAAAAAA"), "private key echoed back");
+    assert!(body.contains("PostUp"), "dropped keys reported");
+
+    let file = dir.path().join("tunnels/vpn-1.conf");
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(state.config().tunnel("vpn-1").is_some());
+
+    let (status, _, _) =
+        send(&app, post_json("/api/tunnels/wireguard", json!({"name": "bad", "config": "nope"}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _, _) =
+        send(&app, post_json("/api/tunnels/wireguard", json!({"name": "../etc", "config": conf}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let req = Request::delete("/api/tunnels/vpn-1").header("x-gumshoe", "1").body(Body::empty()).unwrap();
+    assert_eq!(send(&app, req).await.0, StatusCode::NO_CONTENT);
+    assert!(!file.exists());
+}
+
+#[tokio::test]
+async fn soul_edit_and_reset() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = app(demo_config(dir.path()));
+    let req = Request::put("/api/soul")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-gumshoe", "1")
+        .body(Body::from(json!({"content": "# My soul"}).to_string()))
+        .unwrap();
+    assert_eq!(send(&app, req).await.0, StatusCode::OK);
+    let (_, _, body) = send(&app, get("/api/soul")).await;
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["content"], "# My soul");
+    assert_eq!(v["custom"], true);
+    let (_, _, body) = send(&app, post_json("/api/soul/reset", json!({}))).await;
+    assert!(body.contains("Gumshoe — research agent"));
+}
+
+fn mcp(token: &str, body: Value) -> Request<Body> {
+    Request::post("/mcp")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn mcp_server_lists_and_runs_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = app(demo_config(dir.path()));
+
+    assert_eq!(send(&app, mcp("wrong", json!({}))).await.0, StatusCode::UNAUTHORIZED);
+
+    let (_, _, body) = send(
+        &app,
+        mcp(
+            MCP_TOKEN,
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}),
+        ),
+    )
+    .await;
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["result"]["protocolVersion"], "2025-03-26");
+    assert_eq!(v["result"]["serverInfo"]["name"], "gumshoe");
+
+    let (status, _, _) =
+        send(&app, mcp(MCP_TOKEN, json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+
+    let (_, _, body) = send(&app, mcp(MCP_TOKEN, json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))).await;
+    let v: Value = serde_json::from_str(&body).unwrap();
+    let names: Vec<&str> =
+        v["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["web_search", "fetch_page"]);
+
+    let call = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "web_search", "arguments": {"query": "wireguard", "max_results": 2}}});
+    let (_, _, body) = send(&app, mcp(MCP_TOKEN, call)).await;
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["result"]["isError"], false);
+    let text = v["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with("1. ") && text.contains("2. ") && !text.contains("3. "), "{text}");
+
+    let call = json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "fetch_page", "arguments": {"url": "http://192.168.1.1/"}}});
+    let (_, _, body) = send(&app, mcp(MCP_TOKEN, call)).await;
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["result"]["isError"], true, "SSRF guard must refuse LAN addresses");
+
+    let (_, _, body) = send(&app, mcp(MCP_TOKEN, json!({"jsonrpc": "2.0", "id": 5, "method": "nope"}))).await;
+    assert!(body.contains("-32601"));
+}
+
+#[tokio::test]
+async fn mcp_incognito_token_only_works_during_an_incognito_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, state) = app(demo_config(dir.path()));
+    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "web_search", "arguments": {"query": "x"}}});
+
+    let (_, _, body) = send(&app, mcp(MCP_INCOGNITO_TOKEN, call.clone())).await;
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["result"]["isError"], true, "gateway closed → refuse");
+
+    let gw = state.gateway.clone().expect("gateway configured");
+    let lease = gw.lease("direct", ProxyTarget::Direct).await;
+    let (_, _, body) = send(&app, mcp(MCP_INCOGNITO_TOKEN, call.clone())).await;
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["result"]["isError"], false, "{body}");
+    drop(lease);
+    assert!(state.store.history(10, None).unwrap().is_empty(), "MCP calls are never recorded");
+}
+
+#[tokio::test]
+async fn opensearch_uses_public_url() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = demo_config(dir.path());
+    cfg.server.public_url = Some("https://search.example.com".into());
+    let (app, _) = app(cfg);
+    let (_, _, body) = send(&app, get("/opensearch.xml")).await;
+    assert!(body.contains("https://search.example.com/search?q={searchTerms}"));
+}

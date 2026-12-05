@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en" data-light="day">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Sign in · Gumshoe</title>
+  <link rel="icon" href="/assets/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <main class="login">
+    <p class="brand"><img src="/assets/logo.svg" alt="">gumshoe</p>
+    {{error}}
+    <form method="post" action="/login">
+      <label class="field stacked"><span>Password</span>
+        <input type="password" name="password" autocomplete="current-password" autofocus required>
+      </label>
+      <p><button class="btn btn-primary" type="submit">Sign in</button></p>
+    </form>
+  </main>
+</body>
+</html>

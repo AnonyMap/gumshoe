@@ -1,0 +1,60 @@
+# Gumshoe — a self-hosted, privacy-respecting metasearch engine with
+# AI answers (any OpenAI-compatible endpoint) and agentic search (Hermes Agent).
+#
+# Dependency notes for auditors:
+#   * reqwest is built WITHOUT the `system-proxy` feature on purpose. Gumshoe
+#     must never silently pick up an ambient HTTP(S)_PROXY from the environment;
+#     every outbound request goes through an explicit, user-chosen egress route
+#     (see src/egress/). This is part of the incognito guarantee.
+#   * rusqlite uses the `bundled` SQLite so the container image has no system
+#     SQLite dependency.
+#   * argon2 is pinned to 0.5 for its stable password-hash API.
+
+[package]
+name = "gumshoe"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Self-hosted metasearch + AI answers + Hermes agentic search, with a true incognito mode and WireGuard egress."
+readme = "README.md"
+repository = "https://github.com/AnonyMap/gumshoe"
+keywords = ["search", "metasearch", "llm", "hermes", "self-hosted"]
+categories = ["web-programming", "command-line-utilities"]
+
+[dependencies]
+anyhow = "1"
+argon2 = "0.5"
+async-stream = "0.3"
+axum = { version = "0.8", features = ["macros", "form", "json", "query"] }
+base64 = "0.22"
+bytes = "1"
+clap = { version = "4", features = ["derive", "env"] }
+futures = "0.3"
+getrandom = "0.3"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "charset", "json", "stream", "socks", "form", "query", "gzip", "brotli"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+scraper = "0.24"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+time = { version = "0.3", features = ["formatting", "macros"] }
+tokio = { version = "1", features = ["full"] }
+tokio-socks = "0.5"
+tokio-stream = { version = "0.1", features = ["sync"] }
+toml = "0.9"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+urlencoding = "2"
+
+[dev-dependencies]
+http-body-util = "0.1"
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+wiremock = "0.6"
+
+[profile.release]
+# Smaller, faster binary for the container image.
+lto = "thin"
+codegen-units = 4
+strip = true

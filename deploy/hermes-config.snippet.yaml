@@ -1,0 +1,26 @@
+# Merge this into the config.yaml of any REGULAR Hermes instance that should
+# search through Gumshoe:
+#   * Gumshoe's own container:  deploy/hermes-data/config.yaml
+#   * an existing Hermes:       ~/.hermes/config.yaml (or a profile's)
+# Put GUMSHOE_MCP_TOKEN=<value from deploy/.env> in that Hermes's .env, then
+# run `/reload mcp` in Hermes (or restart it).
+
+mcp_servers:
+  gumshoe:
+    # From another host use Gumshoe's LAN address or https://search.example.com/mcp
+    # (only if your reverse proxy forwards /mcp — the shipped examples block it).
+    url: "http://gumshoe:8080/mcp"
+    headers:
+      Authorization: "Bearer ${env:GUMSHOE_MCP_TOKEN}"
+    timeout: 120
+    tools:
+      include: [web_search, fetch_page]
+      resources: false
+      prompts: false
+
+# Optional: let Gumshoe choose the model per request (the "Model override" /
+# "Provider override" fields of a Hermes instance in Gumshoe's settings).
+# gateway:
+#   platforms:
+#     api_server:
+#       direct_model_requests: true

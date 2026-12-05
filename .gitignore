@@ -1,0 +1,9 @@
+/target
+# Secrets and runtime data created by deploy/setup.sh
+deploy/.env
+deploy/*.env
+deploy/data/
+deploy/hermes-data/
+deploy/hermes-soul/
+deploy/hermes-soul-incognito/
+deploy/searxng/

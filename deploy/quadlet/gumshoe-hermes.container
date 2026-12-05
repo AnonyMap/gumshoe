@@ -1,0 +1,21 @@
+[Unit]
+Description=Hermes Agent for Gumshoe (regular)
+
+[Container]
+Image=docker.io/nousresearch/hermes-agent:latest
+ContainerName=gumshoe-hermes
+Exec=gateway run
+Environment=API_SERVER_ENABLED=true API_SERVER_HOST=0.0.0.0
+EnvironmentFile=%h/gumshoe/.env
+# Quadlet cannot interpolate variables, so setup.sh writes the values this
+# container needs (API_SERVER_KEY) into hermes.env.
+EnvironmentFile=%h/gumshoe/hermes.env
+Volume=%h/gumshoe/hermes-data:/opt/data:Z
+Volume=%h/gumshoe/hermes-soul/SOUL.md:/opt/data/SOUL.md:z
+Network=gumshoe.network
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
