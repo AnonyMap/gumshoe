@@ -52,6 +52,7 @@ ephemeral Hermes ─HTTP(S)_PROXY─► egress/gateway.rs (open only while an in
 | `src/web/` | Router, security headers, pages, JSON API; `assets/` is the whole UI (no build step) |
 | `hermes/SOUL.md` | Bundled search persona (compiled into the binary) |
 | `hermes/skills/gumshoe-setup/` | Hermes skill: deploy/configure runbook |
+| `site/demo-backend.js`, `scripts/build-pages.sh` | Static GitHub Pages preview: the real UI plus an in-browser stand-in for the demo backend (keep it in step with `search/mock.rs`, `llm/mock.rs` and the SSE protocol) |
 | `install.sh`, `INSTALL.md` | One-command install + agent-readable instructions |
 | `deploy/` | compose (Gumshoe + two isolated Hermes), Quadlet, reverse proxies, MCP snippet for other Hermes |
 
