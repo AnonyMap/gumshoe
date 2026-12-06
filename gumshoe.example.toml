@@ -24,12 +24,16 @@ mode = "password"
 password_hash_env = "GUMSHOE_PASSWORD_HASH"
 proxy_user_header = "Remote-User"
 session_ttl_hours = 168
-# Guest mode: anyone who isn't signed in can search and read answers, and do
-# nothing else: no Settings, SOUL.md, tunnels, Hermes, history or saved
-# answers, and their searches are never recorded. Whoever signs in is the
-# admin. Needs mode = "password" or "proxy". Also: Settings → Privacy → Guests.
-guests = false
-guest_modes = ["results", "quick", "deep", "agent"]
+# What the password protects (Settings → Privacy → Password):
+#   settings   (default) Gumshoe opens straight to search; the password only
+#              unlocks Settings, SOUL.md, Hermes, models and tunnels, which
+#              lock again when you close the Settings panel.
+#   everything sign in before searching (the /login page).
+protect = "settings"
+# What works without the password:
+visitor_modes = ["results", "quick", "deep", "agent"]
+visitor_history = true    # false when others use it: theirs isn't recorded, yours isn't shown
+unlock_minutes = 30       # how long Settings stay unlocked at most
 
 [ui]
 # Mode the search page opens in: results | quick | deep | agent

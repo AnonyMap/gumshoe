@@ -81,9 +81,10 @@ enum Command {
         /// Login: password (hash from GUMSHOE_PASSWORD_HASH), proxy or none.
         #[arg(long)]
         auth: Option<String>,
-        /// Guest mode: visitors who don't sign in can search, nothing else.
+        /// What the password protects: settings (default; searching needs no
+        /// password) or everything.
         #[arg(long)]
-        guests: Option<bool>,
+        protect: Option<String>,
     },
     /// Check a deployment end to end: engines, model, Hermes and its MCP
     /// connection. Run inside the container: `podman exec gumshoe gumshoe doctor`.
@@ -134,7 +135,7 @@ async fn main() -> anyhow::Result<()> {
             public_url,
             default_mode,
             auth,
-            guests,
+            protect,
         } => {
             let mut cfg =
                 if config.exists() { Config::load(&config)? } else { toml::from_str::<Config>(EXAMPLE_CONFIG)? };
@@ -152,8 +153,9 @@ async fn main() -> anyhow::Result<()> {
                 cfg.auth.mode = serde_json::from_value(serde_json::Value::String(a.clone()))
                     .map_err(|_| anyhow::anyhow!("--auth must be password, proxy or none (got {a})"))?;
             }
-            if let Some(g) = guests {
-                cfg.auth.guests = g;
+            if let Some(p) = protect {
+                cfg.auth.protect = serde_json::from_value(serde_json::Value::String(p.clone()))
+                    .map_err(|_| anyhow::anyhow!("--protect must be settings or everything (got {p})"))?;
             }
             cfg.validate()?;
             if let Some(parent) = config.parent() {
@@ -283,6 +285,13 @@ async fn serve(config_path: PathBuf, bind: Option<String>, demo: bool) -> anyhow
     };
     let bind = bind.unwrap_or_else(|| cfg.server.bind.clone());
     let gateway_bind = cfg.gateway.bind.clone();
+    // Say it at startup, not only when a settings save fails later.
+    if !demo {
+        let c = gumshoe::doctor::check_data_dir(&cfg);
+        if c.status == gumshoe::doctor::Status::Fail {
+            tracing::error!("{}: settings, SOUL.md and history can't be saved", c.detail);
+        }
+    }
 
     let state = AppState::build(cfg, path, demo, in_memory)?;
 

@@ -87,13 +87,13 @@ pub async fn run(state: &SharedState, deep: bool) -> Vec<Check> {
     out
 }
 
-fn check_data_dir(cfg: &Config) -> Check {
+pub fn check_data_dir(cfg: &Config) -> Check {
     let probe = cfg.server.data_dir.join(".doctor-write-test");
     match std::fs::write(&probe, b"ok").and_then(|_| std::fs::remove_file(&probe)) {
         Ok(()) => Check::pass("data directory", format!("{} is writable", cfg.server.data_dir.display())),
         Err(e) => Check::fail(
             "data directory",
-            format!("{}: {e}. Fix ownership: the container runs as uid 10001", cfg.server.data_dir.display()),
+            format!("{} is not writable: {e}{}", cfg.server.data_dir.display(), crate::config::permission_hint(&e)),
         ),
     }
 }

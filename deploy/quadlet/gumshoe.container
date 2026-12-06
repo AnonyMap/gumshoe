@@ -5,8 +5,11 @@ After=network-online.target
 [Container]
 Image=localhost/gumshoe:latest
 ContainerName=gumshoe
-# The image runs as uid 10001; map it to your user so ~/gumshoe/data stays yours.
-UserNS=keep-id:uid=10001,gid=10001
+# The image runs as uid 10001 in the default rootless user namespace, the
+# same mapping install.sh uses for `podman unshare chown -R 10001:10001
+# deploy/data`. Don't add UserNS=keep-id here: it maps 10001 to your own
+# user instead, and Gumshoe can then no longer write its data directory
+# (settings fail to save with "Permission denied").
 EnvironmentFile=%h/gumshoe/deploy/.env
 Volume=%h/gumshoe/deploy/data:/data:z
 # Optional wipe-after-use of the incognito Hermes (see docs/HERMES.md):

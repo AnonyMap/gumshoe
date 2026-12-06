@@ -63,22 +63,40 @@ Then run `./install.sh --public-url https://search.example.com`, so cookies get 
 
 Set `[auth] mode = "proxy"` (or `--auth proxy` via `gumshoe init-config`) and let Authelia/Authentik authenticate with forward-auth. Gumshoe then requires the `Remote-User` header on every request, so make sure Gumshoe is only reachable through the proxy.
 
-### Guest mode (search without a password)
+### The password
 
-Run `./install.sh --password '...' --guests`, or turn on Settings → Privacy → Guests. Anyone who reaches Gumshoe can then search and read answers without signing in, and that is all they can do:
+By default Gumshoe opens straight to search and nobody needs a password to use it: search, answers, incognito, history and saved answers all just work. The password only unlocks **Settings**. Click Settings, enter it, make your change, and close the panel; Settings lock again (and after `unlock_minutes` at most).
 
-| Guests can | Guests can't |
-|---|---|
-| Search in the modes you allow (Settings → Privacy → Guests) | Open Settings, or read or change any setting |
-| Use incognito and pick a route you set up | Change SOUL.md, Hermes, models, engines or tunnels |
-| See the AI status light | See history or saved answers, or save answers |
-| | Choose a different AI than the one you picked |
+Without the password nobody can:
 
-Their searches are never recorded. Whoever signs in with the password is the admin and has everything. The server enforces this with an allowlist (`src/auth.rs`), so anything new is admin-only by default.
+- read or change settings, models, engines or tunnels;
+- edit SOUL.md or anything about Hermes;
+- run the full check;
+- pick a different AI than the one you chose.
 
-Hermes can't be reprogrammed by a guest through a chat either: Gumshoe's Hermes has no file, terminal, memory or skills tools (only Gumshoe's `web_search` and `fetch_page`), so a conversation can't change its files, instructions or what it remembers.
+The server enforces this with an allowlist (`src/auth.rs`), so anything new is locked by default. Hermes can't be reprogrammed through a chat either: Gumshoe's Hermes only has Gumshoe's `web_search` and `fetch_page` tools, with no file, terminal, memory or skills tools.
 
-Guest mode needs a login for the admin, so it doesn't combine with `--no-password`.
+Options (Settings → Privacy → Password, or `[auth]` in `gumshoe.toml`):
+
+| Setting | Default | |
+|---|---|---|
+| The password protects | Only settings | **Everything** = sign in before searching (`./install.sh --lock-everything`). |
+| Without it, people can use | all modes | Untick Deep dive / Agent to save GPU time. |
+| History and saved answers without it | on | Turn off when other people use your Gumshoe: their searches then aren't recorded, and they can't see yours. |
+| Settings stay unlocked for | 30 min | |
+
+`--no-password` removes the lock entirely: then anyone who can reach the page can change settings.
+
+### "Permission denied" when saving settings
+
+That is the file system, not the password: Gumshoe (uid 10001 in its container) can't write its data directory. On the host, in the gumshoe folder:
+
+```sh
+podman unshare chown -R 10001:10001 deploy/data   # rootless Podman (compose or Quadlet)
+sudo chown -R 10001:10001 deploy/data             # Docker or rootful Podman
+```
+
+then restart the `gumshoe` container. With Quadlet, make sure `gumshoe.container` has no `UserNS=keep-id` line (older copies did). `gumshoe doctor` shows the same check as "data directory".
 
 ## Add it to your browser
 

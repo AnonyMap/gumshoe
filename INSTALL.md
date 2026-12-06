@@ -14,7 +14,7 @@ You were probably given this repository link and asked to install Gumshoe. These
 | Fact | Example | Notes |
 |---|---|---|
 | Model endpoint | `http://host.containers.internal:8081/v1` | Any OpenAI-compatible server: llama.cpp `llama-server`, vLLM, Ollama (`:11434/v1`), or a cloud URL. Use `host.containers.internal` for a server on this machine. It must include `/v1`. |
-| Login password | (the user chooses) | Or `--no-password` for a trusted LAN with no login. Add `--guests` to let anyone search without the password while only the admin can change anything (see docs/DEPLOY.md → Guest mode). |
+| Login password | (the user chooses) | Or `--no-password` for a trusted LAN with no login. Searching never needs it: the password only unlocks Settings (docs/DEPLOY.md → The password). `--lock-everything` requires it for searching too. |
 | Domain (optional) | `search.example.com` | Only if they want HTTPS through a reverse proxy. |
 
 Check that the model server is up before installing. For a server on the host:
@@ -114,6 +114,7 @@ cd gumshoe && git pull && ./install.sh   # recreates containers whose definition
 |---|---|
 | `data directory … not writable` | `podman unshare chown -R 10001:10001 deploy/data` (rootless Podman) or `sudo chown -R 10001:10001 deploy/data` |
 | `login: no password hash` | `./install.sh --password '...'` |
+| `data directory ... not writable`, or Settings say "Permission denied" when saving | `podman unshare chown -R 10001:10001 deploy/data` (rootless Podman) or `sudo chown -R 10001:10001 deploy/data`, then restart `gumshoe`. With Quadlet, remove any `UserNS=keep-id` line from `gumshoe.container`. |
 | `model …: error sending request` | Model server down, wrong port, or listening on 127.0.0.1 only. It must listen on `0.0.0.0`. |
 | `hermes … API: not reachable` | `podman logs gumshoe-hermes`; the first boot can take a minute. |
 | `hermes … agent: answered without calling any tool` | The model lacks tool calling (llama.cpp: add `--jinja`; or pick a model trained for tools). |

@@ -57,7 +57,7 @@ async function api(path, { method = 'GET', body } = {}) {
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const resp = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   if (resp.status === 401) {
-    location.href = '/login';
+    location.href = `${BASE}/login`;
     throw new Error('Not signed in');
   }
   if (resp.status === 204) return null;
@@ -461,8 +461,8 @@ function handleEvent(ev) {
       setStatus('');
       if (S.current.answer.trim()) {
         $('answer-tools').hidden = false;
-        // PRIVACY: nothing to save in incognito. Guests can't save at all.
-        $('save-btn').hidden = S.incognito || S.meta.role === 'guest';
+        // PRIVACY: nothing to save in incognito, nor where saving is off.
+        $('save-btn').hidden = S.incognito || S.meta.history_allowed === false;
       }
       break;
     case 'error':
@@ -532,6 +532,7 @@ async function copyAnswer() {
 
 function openDrawer(kind, tab) {
   const d = $('drawer');
+  S.drawer = kind;
   S.lastFocus = document.activeElement;
   $('scrim').hidden = false;
   d.hidden = false;
@@ -552,6 +553,48 @@ function closeDrawer() {
   $('scrim').hidden = true;
   setTimeout(() => (d.hidden = true), 250);
   S.lastFocus?.focus();
+  // Settings lock again when you close them: back to normal use.
+  if (S.drawer === 'settings' && canLock()) lockSettings();
+  S.drawer = null;
+}
+
+/** Unlocked with the in-page password (not a full sign-in or no login)? */
+const canLock = () => S.meta.role === 'admin' && S.meta.protect === 'settings' && S.meta.auth_mode === 'password' && !S.meta.demo;
+
+async function lockSettings() {
+  try { await api('/api/lock', { method: 'POST' }); } catch { /* the session just expires */ }
+  await reloadMeta();
+  applyRole();
+}
+
+/** Settings are locked: ask for the password, then show them. */
+function renderUnlock(body, tab) {
+  if (S.meta.auth_mode !== 'password') {
+    body.replaceChildren(el('p', { class: 'form-help', text: 'Settings are locked. Sign in through your reverse proxy to change them.' }));
+    return;
+  }
+  const pw = el('input', { type: 'password', autocomplete: 'current-password', required: true });
+  const msg = el('p', { class: 'notice error', hidden: true });
+  const form = el('form', { class: 'unlock', onsubmit: async (e) => {
+    e.preventDefault();
+    msg.hidden = true;
+    try {
+      await api('/api/unlock', { method: 'POST', body: { password: pw.value } });
+    } catch (err) {
+      msg.textContent = err.message; msg.hidden = false; pw.select();
+      return;
+    }
+    await reloadMeta();
+    applyRole();
+    await renderSettings(body, tab);
+  } },
+    el('h3', { text: 'Settings are locked' }),
+    el('p', { class: 'form-help', text: 'Enter the password to change settings. They lock again when you close this panel. Searching never needs the password.' }),
+    el('label', { class: 'field stacked' }, el('span', { text: 'Password' }), pw),
+    msg,
+    el('div', { class: 'row' }, el('button', { class: 'btn btn-primary', type: 'submit', text: 'Unlock' })));
+  body.replaceChildren(form);
+  pw.focus();
 }
 
 async function renderHistory(body) {
@@ -778,22 +821,30 @@ function defaultModeField() {
     el('p', { class: 'form-help', text: 'The mode Gumshoe opens in, on every device. Picking another mode on the search page lasts until you reload. Light or dark colours are set per browser with the button at the top right.' }));
 }
 
-/** Guest mode: who may use Gumshoe without signing in, and for what. */
-function guestSettings() {
+/** What the password protects, and what works without it. */
+function accessSettings() {
   const a = S.settings.auth;
-  const noLogin = a.mode === 'none';
+  if (a.mode === 'none') {
+    return el('div', {}, el('h3', { text: 'Password' }),
+      el('p', { class: 'form-help', text: 'There is no password, so anyone who can reach Gumshoe can change these settings. To lock them, rerun ./install.sh --password \'...\' on the server.' }));
+  }
+  const protect = el('select', { onchange: (e) => (a.protect = e.target.value) },
+    el('option', { value: 'settings', text: 'Only settings (recommended)' }),
+    el('option', { value: 'everything', text: 'Everything: sign in before searching' }));
+  protect.value = a.protect;
   const modes = el('div', { class: 'row' }, ...Object.keys(MODE_HINTS).map((m) => el('label', {},
-    el('input', { type: 'checkbox', checked: a.guest_modes.includes(m), disabled: noLogin,
-      onchange: (e) => { a.guest_modes = a.guest_modes.filter((x) => x !== m); if (e.target.checked) a.guest_modes.push(m); } }),
+    el('input', { type: 'checkbox', checked: a.visitor_modes.includes(m),
+      onchange: (e) => { a.visitor_modes = a.visitor_modes.filter((x) => x !== m); if (e.target.checked) a.visitor_modes.push(m); } }),
     ` ${MODE_HINTS[m].split(':')[0]}`)));
   return el('div', {},
-    el('h3', { text: 'Guests' }),
-    el('label', { class: 'field' }, el('span', { text: 'Anyone can search without signing in' }),
-      el('input', { type: 'checkbox', checked: a.guests, disabled: noLogin, onchange: (e) => (a.guests = e.target.checked) })),
-    el('div', { class: 'field' }, el('span', { text: 'Guests may use' }), modes),
-    el('p', { class: 'form-help', text: noLogin
-      ? 'Guest mode needs a login: with no password everyone can change everything. Set a password (install.sh --password) first.'
-      : 'Guests search and read answers only. They can\'t open Settings, change SOUL.md, tunnels or Hermes, or see history and saved answers, and their searches are never recorded. Answers use the AI you chose here. Deep dive and Agent take the most GPU time.' }));
+    el('h3', { text: 'Password' }),
+    el('label', { class: 'field' }, el('span', { text: 'The password protects' }), protect),
+    el('label', { class: 'field' }, el('span', { text: 'Without it, people can use' }), modes),
+    el('label', { class: 'field' }, el('span', { text: 'History and saved answers without it' }),
+      el('input', { type: 'checkbox', checked: a.visitor_history, onchange: (e) => (a.visitor_history = e.target.checked) })),
+    el('label', { class: 'field' }, el('span', { text: 'Settings stay unlocked for (minutes)' }),
+      el('input', { type: 'number', min: 1, value: a.unlock_minutes, oninput: (e) => (a.unlock_minutes = Number(e.target.value)) })),
+    el('p', { class: 'form-help', text: 'Normally Gumshoe opens straight to search and only Settings ask for the password: SOUL.md, Hermes, models, engines and tunnels can\'t be changed without it, and nobody can pick a different AI than yours. Settings lock again when you close the panel. Turn off "History and saved answers" if other people use your Gumshoe: their searches then aren\'t recorded and they can\'t see yours.' }));
 }
 
 /* Tabs: [name, render, levels]. Simple shows the everyday choices; Advanced
@@ -844,7 +895,7 @@ const TABS = [
       el('label', { class: 'field' }, el('span', { text: 'Normal-mode route' }), sel(S.settings.egress.default_route, (v) => (S.settings.egress.default_route = v || 'direct'), false)),
       el('label', { class: 'field' }, el('span', { text: 'Keep search history' }),
         el('input', { type: 'checkbox', checked: S.settings.history.enabled, onchange: (e) => (S.settings.history.enabled = e.target.checked) })),
-      guestSettings(),
+      accessSettings(),
       S.settingsLevel === 'advanced' ? el('p', { class: 'form-help', text: 'The incognito gateway (which routes the throwaway Hermes\'s own traffic) is configured in gumshoe.toml under [gateway] and needs a restart to change.' }) : null,
       saveButton());
   }, ['simple', 'advanced']],
@@ -865,6 +916,7 @@ const TABS = [
 ];
 
 async function renderSettings(body, startTab) {
+  if (S.meta.role === 'visitor') { renderUnlock(body, startTab); return; }
   S.settings = await api('/api/settings');
   const panel = el('div');
   const tablist = el('div', { class: 'tabs', role: 'tablist' });
@@ -894,8 +946,10 @@ async function renderSettings(body, startTab) {
     advanced: 'Every field, including API keys, model endpoints, Hermes instances and the raw configuration.',
   };
   const hint = el('p', { text: LEVEL_HINTS[S.settingsLevel] });
+  const lockBtn = canLock() ? el('button', { class: 'btn btn-quiet', type: 'button', text: 'Lock', title: 'Lock settings now',
+    onclick: async () => { closeDrawer(); } }) : null;
   body.replaceChildren(
-    el('div', { class: 'settings-level' }, hint,
+    el('div', { class: 'settings-level' }, hint, lockBtn,
       el('div', { class: 'segmented', role: 'group', 'aria-label': 'Settings detail' }, levelBtn('simple', 'Simple'), levelBtn('advanced', 'Advanced'))),
     tablist, panel);
   drawTabs();
@@ -1069,16 +1123,16 @@ async function reloadMeta() {
   fillPickers();
 }
 
-/** Guests (auth.guests) can only search: hide what they can't use. The
- *  server enforces all of this; the UI just doesn't offer dead ends. */
+/** Match the page to what this visitor may do (auth.rs enforces it; the
+ *  page just doesn't offer dead ends). Settings stay visible: they ask for
+ *  the password when locked. */
 function applyRole() {
-  const guest = S.meta.role === 'guest';
-  ['history-btn', 'saved-btn', 'settings-btn'].forEach((id) => ($(id).hidden = guest));
-  $('sign-in').href = `${BASE}/login`;
-  $('sign-in').hidden = !guest;
+  const history = S.meta.history_allowed !== false;
+  $('history-btn').hidden = !history;
+  $('saved-btn').hidden = !history;
   $('sign-out').action = `${BASE}/logout`;
-  // Sign out only makes sense with the built-in password login.
-  $('sign-out').hidden = guest || S.meta.auth_mode !== 'password' || S.meta.demo;
+  // A full sign-out only exists with protect = "everything".
+  $('sign-out').hidden = !(S.meta.protect === 'everything' && S.meta.auth_mode === 'password' && !S.meta.demo);
   const allowed = S.meta.allowed_modes || [];
   document.querySelectorAll('input[name="mode"]').forEach((r) => {
     r.disabled = !allowed.includes(r.value);
@@ -1111,8 +1165,7 @@ async function init() {
   $('copy-btn').addEventListener('click', copyAnswer);
   document.querySelectorAll('[data-drawer]').forEach((b) => b.addEventListener('click', () => openDrawer(b.dataset.drawer)));
   $('drawer-close').addEventListener('click', closeDrawer);
-  // Guests can't open Settings; the light's tooltip still says what's up.
-  $('ai-pill').addEventListener('click', () => { if (S.meta.role !== 'guest') openDrawer('settings', 'Status'); });
+  $('ai-pill').addEventListener('click', () => openDrawer('settings', 'Status'));
   refreshStatus();
   $('scrim').addEventListener('click', closeDrawer); // click outside the panel closes it
   $('brand').addEventListener('click', (e) => { e.preventDefault(); history.replaceState(null, '', S.incognito ? `${BASE}/incognito` : `${BASE}/`); goHome(); });

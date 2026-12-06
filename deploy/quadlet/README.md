@@ -28,5 +28,10 @@ sudo loginctl enable-linger "$USER"   # keep running when logged out
 podman exec gumshoe gumshoe doctor
 ```
 
+If an older copy of `gumshoe.container` had `UserNS=keep-id:...`, remove that
+line, then `systemctl --user daemon-reload`, rerun
+`podman unshare chown -R 10001:10001 ~/gumshoe/deploy/data` and restart
+`gumshoe`. With it, settings fail to save with "Permission denied".
+
 Logs: `journalctl --user -u gumshoe -f`. Unit files assume the repository
 lives in `~/gumshoe`; adjust the `%h/gumshoe/...` paths otherwise.

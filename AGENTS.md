@@ -77,7 +77,7 @@ Security:
 10. All `/api` mutations require `X-Gumshoe: 1` (CSRF); CSP forbids inline script/style — no `style=` attributes or inline `<script>` in assets.
 11. Model output is rendered only through `markdown()` in `app.js`, which escapes first.
 12. Files Gumshoe deletes must be inside `<data_dir>/tunnels/` (see `tunnel_delete`).
-14. Guest access is an allowlist (`auth::guest_allowed`): a new route is admin-only unless deliberately added there. Guests never record history (`plan.record &= admin` in `web/api.rs`) and can't override the provider or Hermes instance (`apply_guest_rules`). `guests_can_search_and_nothing_else` lists every blocked route; add new ones to it.
+14. Without the password (`auth.protect = "settings"`, the default) requests are a **visitor**: access is an allowlist (`auth::visitor_allowed`), so a new route is admin-only unless deliberately added there. Visitors can't override the provider or Hermes instance (`apply_visitor_rules`) and record history only with `visitor_history`. `normal_use_needs_no_password_and_settings_need_it` lists every locked route; add new ones to it.
 
 ## How to…
 
