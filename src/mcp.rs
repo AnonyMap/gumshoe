@@ -205,7 +205,10 @@ async fn call_tool(
                 Ok(c) => c,
                 Err(e) => return Err(ToolError::Failed(format!("direct egress: {e}"))),
             };
-            let outcome = search::search_all(&cfg.engines, &cfg.search, &route.client, &direct, query).await;
+            // The ephemeral Hermes's searches follow the incognito rules.
+            let strict = matches!(ctx, Context::Incognito) && cfg.incognito.require_tunnel;
+            let local = search::LocalEngines::for_route(&route, &direct, strict);
+            let outcome = search::search_all(&cfg.engines, &cfg.search, &route.client, local, query).await;
             if outcome.results.is_empty() {
                 let why = outcome
                     .errors

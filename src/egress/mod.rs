@@ -161,26 +161,34 @@ pub fn build_client(target: &ProxyTarget, user_agent: &str, follow_redirects: bo
 }
 
 /// True when a URL points at something only reachable from this machine or
-/// its container network: loopback, `localhost`, a private/link-local IP, or a
-/// single-label DNS name (container-internal, e.g. `searxng`). Such endpoints
-/// cannot be reached through a VPN exit, so engine traffic to them must always
-/// use the direct route instead of the search's tunnel.
+/// its networks: loopback, `localhost`, private / shared (CGNAT, Tailscale) /
+/// link-local IPs, IPv6 ULA and link-local, single-label DNS names (container
+/// DNS, e.g. `searxng`) and local-only suffixes (`host.containers.internal`,
+/// `nas.local`, `box.lan`, `*.home.arpa`). A VPN exit cannot reach these, so
+/// engine traffic to them uses the direct route (see `search::LocalEngines`).
+/// Hostnames are classified by name only: no DNS lookup (invariant 5).
 pub fn is_local_url(url: &str) -> bool {
     let Ok(u) = url::Url::parse(url) else { return false };
-    let Some(host) = u.host_str() else { return false };
-    let host = host.trim_matches(['[', ']']);
-    if host.eq_ignore_ascii_case("localhost") {
-        return true;
+    let v4_local = |ip: std::net::Ipv4Addr| {
+        let [a, b, ..] = ip.octets();
+        ip.is_loopback() || ip.is_private() || ip.is_link_local() || (a == 100 && (64..128).contains(&b))
+    };
+    match u.host() {
+        Some(url::Host::Ipv4(ip)) => v4_local(ip),
+        Some(url::Host::Ipv6(ip)) => {
+            if let Some(v4) = ip.to_ipv4_mapped() {
+                return v4_local(v4);
+            }
+            let first = ip.segments()[0];
+            ip.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+        Some(url::Host::Domain(name)) => {
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            const LOCAL_SUFFIXES: [&str; 5] = [".localhost", ".internal", ".local", ".lan", ".home.arpa"];
+            name == "localhost" || !name.contains('.') || LOCAL_SUFFIXES.iter().any(|s| name.ends_with(s))
+        }
+        None => false,
     }
-    let host = host.strip_prefix("::ffff:").unwrap_or(host);
-    if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
-        return ip.is_loopback() || ip.is_private() || ip.is_link_local();
-    }
-    if let Ok(ip) = host.parse::<std::net::Ipv6Addr>() {
-        return ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00;
-    }
-    // Single-label hostname: container DNS name (`searxng`), never a public host.
-    !host.contains('.')
 }
 
 /// `socks5://user:pass@host:port` (or `socks5h://`) → [`ProxyTarget::Socks5`].
@@ -233,6 +241,17 @@ pub(crate) mod tests {
         assert!(is_local_url("http://192.168.88.22:3000"));
         assert!(is_local_url("http://10.0.0.5"));
         assert!(is_local_url("http://[::1]:8080"));
+        assert!(is_local_url("http://host.containers.internal:8888"));
+        assert!(is_local_url("http://nas.local/searxng"));
+        assert!(is_local_url("http://search.home.arpa"));
+        assert!(is_local_url("http://100.101.102.103:8080")); // Tailscale / CGNAT
+        assert!(is_local_url("http://[fe80::1]:8080"));
+        assert!(is_local_url("http://[fd00::5]"));
+        assert!(is_local_url("http://[::ffff:192.168.1.2]"));
+        assert!(!is_local_url("http://[::ffff:8.8.8.8]"));
+        assert!(!is_local_url("http://100.200.1.1")); // outside 100.64.0.0/10
+        assert!(!is_local_url("https://searx.example.org"));
+        assert!(!is_local_url("not a url"));
         assert!(!is_local_url("https://api.deepinfra.com/v1/openai"));
         assert!(!is_local_url("https://html.duckduckgo.com/html"));
         assert!(!is_local_url("https://api.search.brave.com/res/v1/web/search"));

@@ -163,7 +163,7 @@ async fn check_engines(state: &SharedState, cfg: &Config) -> Vec<Check> {
             std::slice::from_ref(engine),
             &cfg.search,
             &route.client,
-            &direct,
+            search::LocalEngines::for_route(&route, &direct, false),
             "open source search engine",
         )
         .await;

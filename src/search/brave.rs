@@ -94,6 +94,7 @@ mod tests {
             base_url: Some(server.uri()),
             api_key: Some("k123".into()),
             api_key_env: None,
+            self_routed: false,
         };
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let q = SearchQuery { text: "hermes".into(), region: None, safe_search: 1 };
@@ -112,6 +113,7 @@ mod tests {
             base_url: None,
             api_key: None,
             api_key_env: Some("GUMSHOE_TEST_DEFINITELY_UNSET".into()),
+            self_routed: false,
         };
         let client = reqwest::Client::new();
         let q = SearchQuery { text: "x".into(), region: None, safe_search: 1 };

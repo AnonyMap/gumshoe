@@ -71,7 +71,9 @@ pub async fn search(State(st): State<SharedState>, Json(mut req): Json<AnswerReq
     if plan.record {
         let _ = st.store.record_search(&plan.query, plan.mode);
     }
-    let outcome = search::search_all(&cfg.engines, &cfg.search, &route.client, &direct, &plan.query).await;
+    let strict = plan.incognito && cfg.incognito.require_tunnel;
+    let local = search::LocalEngines::for_route(&route, &direct, strict);
+    let outcome = search::search_all(&cfg.engines, &cfg.search, &route.client, local, &plan.query).await;
     Json(json!({"route": route.name, "notices": plan.notices, "outcome": outcome})).into_response()
 }
 

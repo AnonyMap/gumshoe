@@ -56,6 +56,47 @@ pub struct SearchOutcome {
     pub results: Vec<SearchResult>,
     pub errors: Vec<EngineError>,
     pub took_ms: u128,
+    /// Things the user should know about where this search went, e.g. a
+    /// local engine that searched from this server's IP instead of the tunnel
+    /// (PRIVACY.md "honest warnings").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<String>,
+}
+
+/// How to treat engines that run on this machine or its container network
+/// (`egress::is_local_url`, e.g. the bundled SearXNG at `http://searxng:8080`).
+/// A tunnel cannot reach them, so they need the direct client — but an engine
+/// like SearXNG then forwards the query to its upstream engines from this
+/// server's own IP, not the tunnel's. That must never happen silently.
+#[derive(Clone, Copy)]
+pub enum LocalEngines<'a> {
+    /// The search route is direct: every engine uses the route's client.
+    SameRoute,
+    /// Use this direct client for local engines, and add a notice for each
+    /// one not marked `self_routed`.
+    Direct { client: &'a reqwest::Client, route: &'a str },
+    /// Fail closed (incognito with `require_tunnel`): skip local engines that
+    /// are not `self_routed`; `self_routed` ones use `client`.
+    Skip { client: &'a reqwest::Client, route: &'a str },
+}
+
+impl<'a> LocalEngines<'a> {
+    /// `strict` = the search must not leave outside the tunnel
+    /// (incognito with `incognito.require_tunnel`).
+    pub fn for_route(route: &'a crate::egress::RouteHandle, direct: &'a reqwest::Client, strict: bool) -> Self {
+        if route.name == "direct" {
+            Self::SameRoute
+        } else if strict {
+            Self::Skip { client: direct, route: &route.name }
+        } else {
+            Self::Direct { client: direct, route: &route.name }
+        }
+    }
+}
+
+/// Does this engine run on this machine / container network?
+fn is_local_engine(e: &EngineConfig) -> bool {
+    e.base_url.as_deref().is_some_and(crate::egress::is_local_url)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -87,7 +128,7 @@ pub async fn search_all(
     engines: &[EngineConfig],
     settings: &SearchConfig,
     client: &reqwest::Client,
-    local_client: &reqwest::Client,
+    local: LocalEngines<'_>,
     text: &str,
 ) -> SearchOutcome {
     let started = Instant::now();
@@ -98,28 +139,58 @@ pub async fn search_all(
     };
     let timeout = Duration::from_secs(settings.timeout_secs.max(1));
 
-    let enabled: Vec<&EngineConfig> = engines.iter().filter(|e| e.enabled).collect();
-    let futures = enabled.iter().map(|e| {
+    // Local engines (see `LocalEngines`): they cannot be reached through a
+    // tunnel, so they use the direct client; external engines always follow
+    // the route, and a failing tunnel stays an error (egress invariant 4).
+    let mut notices = Vec::new();
+    let mut errors = Vec::new();
+    let mut enabled: Vec<(&EngineConfig, &reqwest::Client)> = Vec::new();
+    for e in engines.iter().filter(|e| e.enabled) {
+        if !is_local_engine(e) {
+            enabled.push((e, client));
+            continue;
+        }
+        match local {
+            LocalEngines::SameRoute => enabled.push((e, client)),
+            LocalEngines::Direct { client: direct, route } => {
+                if !e.self_routed {
+                    notices.push(format!(
+                        "{} runs on this server, so it searched from this server's IP, not through {route}. \
+                         Turn it off for tunnelled searches, or mark it self_routed if its own traffic uses the tunnel.",
+                        e.name
+                    ));
+                }
+                enabled.push((e, direct));
+            }
+            LocalEngines::Skip { client: direct, route } => {
+                if e.self_routed {
+                    enabled.push((e, direct));
+                } else {
+                    errors.push(EngineError {
+                        engine: e.name.clone(),
+                        message: format!(
+                            "skipped: it runs on this server and would search from this server's IP, not through \
+                             {route} (incognito requires a tunnel). Mark it self_routed if its own traffic uses the tunnel."
+                        ),
+                    });
+                }
+            }
+        }
+    }
+    let futures = enabled.iter().map(|&(e, cl)| {
         let q = &q;
-        // A local engine endpoint (the bundled SearXNG, or any loopback /
-        // container address) cannot be reached through a VPN exit, so its
-        // traffic always uses the direct client, whatever the search route is.
-        // External engines still follow the route — a failing tunnel stays an
-        // error (egress invariant 4), never a silent fallback.
-        let cl = if crate::egress::is_local_url(e.base_url.as_deref().unwrap_or("")) { local_client } else { client };
         async move {
             let r = tokio::time::timeout(timeout, run_engine(e, cl, q)).await;
             let r = match r {
                 Ok(inner) => inner,
                 Err(_) => Err(anyhow::anyhow!("timed out after {}s", timeout.as_secs())),
             };
-            (*e, r)
+            (e, r)
         }
     });
     let outcomes = futures::future::join_all(futures).await;
 
     let mut per_engine = Vec::new();
-    let mut errors = Vec::new();
     for (engine, result) in outcomes {
         match result {
             Ok(list) => per_engine.push((engine.name.clone(), engine.weight, list)),
@@ -133,7 +204,7 @@ pub async fn search_all(
 
     let mut results = merge(per_engine);
     results.truncate(settings.max_results.max(1));
-    SearchOutcome { results, errors, took_ms: started.elapsed().as_millis() }
+    SearchOutcome { results, errors, took_ms: started.elapsed().as_millis(), notices }
 }
 
 /// Constant from the original RRF paper (Cormack et al., 2009). It damps the
@@ -296,6 +367,7 @@ mod tests {
                 base_url: None,
                 api_key: None,
                 api_key_env: None,
+                self_routed: false,
             },
             EngineConfig {
                 name: "broken-searx".into(),
@@ -306,12 +378,85 @@ mod tests {
                 base_url: Some("http://127.0.0.1:9".into()),
                 api_key: None,
                 api_key_env: None,
+                self_routed: false,
             },
         ];
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let out = search_all(&engines, &SearchConfig::default(), &client, &client, "rust").await;
+        let out = search_all(&engines, &SearchConfig::default(), &client, LocalEngines::SameRoute, "rust").await;
         assert!(!out.results.is_empty());
         assert_eq!(out.errors.len(), 1);
         assert_eq!(out.errors[0].engine, "broken-searx");
+    }
+
+    fn searx(name: &str, base: &str, self_routed: bool) -> EngineConfig {
+        EngineConfig {
+            name: name.into(),
+            kind: EngineKind::Searxng,
+            enabled: true,
+            weight: 1.0,
+            base_url: Some(base.into()),
+            api_key: None,
+            api_key_env: None,
+            self_routed,
+        }
+    }
+
+    async fn searx_server(url: &str) -> wiremock::MockServer {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/search"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"results": [{"url": url, "title": "t", "content": "c"}]})),
+            )
+            .mount(&server)
+            .await;
+        server
+    }
+
+    /// On a tunnel route, an engine on this server goes direct (a tunnel can't
+    /// reach it) with a notice, while external engines still use the tunnel.
+    #[tokio::test]
+    async fn local_engines_go_direct_with_a_notice_and_external_ones_use_the_tunnel() {
+        let local = searx_server("https://local-result.example").await;
+        // Stands in for the tunnel: an HTTP proxy that answers like SearXNG.
+        let tunnel = searx_server("https://remote-result.example").await;
+        let tunnel_client =
+            reqwest::Client::builder().proxy(reqwest::Proxy::all(tunnel.uri()).unwrap()).build().unwrap();
+        let direct = reqwest::Client::builder().no_proxy().build().unwrap();
+        let engines = vec![searx("bundled", &local.uri(), false), searx("public", "http://searx.example.org", false)];
+
+        let local_mode = LocalEngines::Direct { client: &direct, route: "vpn" };
+        let out = search_all(&engines, &SearchConfig::default(), &tunnel_client, local_mode, "q").await;
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        assert_eq!(out.results.len(), 2);
+        assert_eq!(local.received_requests().await.unwrap().len(), 1, "local engine reached directly");
+        let via_tunnel = tunnel.received_requests().await.unwrap();
+        assert_eq!(via_tunnel.len(), 1, "only the external engine used the tunnel");
+        assert_eq!(via_tunnel[0].headers["host"], "searx.example.org");
+        assert_eq!(out.notices.len(), 1);
+        assert!(out.notices[0].contains("bundled") && out.notices[0].contains("not through vpn"), "{:?}", out.notices);
+    }
+
+    /// Incognito with require_tunnel: local engines are skipped (fail closed)
+    /// unless marked self_routed.
+    #[tokio::test]
+    async fn strict_mode_skips_local_engines_unless_self_routed() {
+        let local = searx_server("https://local-result.example").await;
+        let routed = searx_server("https://routed-result.example").await;
+        let direct = reqwest::Client::builder().no_proxy().build().unwrap();
+        let engines = vec![searx("bundled", &local.uri(), false), searx("routed", &routed.uri(), true)];
+
+        let strict = LocalEngines::Skip { client: &direct, route: "vpn" };
+        let out = search_all(&engines, &SearchConfig::default(), &direct, strict, "q").await;
+        assert!(local.received_requests().await.unwrap().is_empty(), "skipped engine never contacted");
+        assert_eq!(out.errors.len(), 1);
+        assert_eq!(out.errors[0].engine, "bundled");
+        assert!(out.errors[0].message.starts_with("skipped"), "{}", out.errors[0].message);
+        assert_eq!(out.results.len(), 1);
+        assert_eq!(out.results[0].url, "https://routed-result.example");
+        assert!(out.notices.is_empty(), "self_routed engines need no warning");
     }
 }
