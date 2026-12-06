@@ -36,6 +36,7 @@ pub async fn meta(State(st): State<SharedState>) -> Json<Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "demo": st.demo,
         "auth_mode": c.auth.mode,
+        "default_mode": c.ui.default_mode,
         "history_enabled": c.history.enabled,
         "engines": c.engines.iter().map(|e| json!({"name": e.name, "kind": e.kind, "enabled": e.enabled})).collect::<Vec<_>>(),
         "providers": c.providers.iter().map(|p| json!({"name": p.name, "model": p.model, "local": p.local})).collect::<Vec<_>>(),
@@ -47,7 +48,6 @@ pub async fn meta(State(st): State<SharedState>) -> Json<Value> {
         "incognito": c.incognito,
         "gateway_running": st.gateway.is_some(),
         "mcp_enabled": c.mcp.enabled,
-        "default_mode": c.ui.default_mode,
     }))
 }
 
@@ -64,10 +64,16 @@ pub async fn search(State(st): State<SharedState>, Json(mut req): Json<AnswerReq
         Ok(r) => r,
         Err(e) => return error(StatusCode::BAD_GATEWAY, format!("route {}: {e}", plan.route_name)),
     };
+    let direct = match st.egress.client_for(&ProxyTarget::Direct).await {
+        Ok(c) => c,
+        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, format!("direct egress: {e}")),
+    };
     if plan.record {
         let _ = st.store.record_search(&plan.query, plan.mode);
     }
-    let outcome = search::search_all(&cfg.engines, &cfg.search, &route.client, &plan.query).await;
+    let strict = plan.incognito && cfg.incognito.require_tunnel;
+    let local = search::LocalEngines::for_route(&route, &direct, strict);
+    let outcome = search::search_all(&cfg.engines, &cfg.search, &route.client, local, &plan.query).await;
     Json(json!({"route": route.name, "notices": plan.notices, "outcome": outcome})).into_response()
 }
 

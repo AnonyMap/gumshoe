@@ -63,7 +63,7 @@ Privacy (see `docs/PRIVACY.md` for the user-facing version):
 1. Incognito never writes to `store` — `Plan::record` is the only gate (`policy.rs` R1); `/api/saved` refuses `incognito: true`.
 2. Query text is never logged, in any mode, at any level. Don't add `tracing` fields containing queries, prompts, answers or gateway destinations.
 3. Outbound HTTP goes only through clients from `egress::build_client` (no ambient proxy env, no Referer, no cookies). Never construct a bare `reqwest::Client` in production code.
-4. A failing tunnel is an error, never a fallback to direct.
+4. A failing tunnel is an error, never a fallback to direct. Engines on this server (`egress::is_local_url`) are the one direct exception, decided in `search::LocalEngines`: never silent (notice), and skipped in incognito with `require_tunnel` unless `self_routed`.
 5. SOCKS uses `socks5h` (remote DNS). Don't resolve hostnames locally on tunnelled routes (see `ai/fetch.rs::guard_url`).
 6. Every fetch of a model/agent-chosen URL goes through `guard_url` per redirect hop.
 7. The gateway is closed unless a `Lease` exists; leases are exclusive; it refuses to start without a token.

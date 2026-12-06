@@ -145,7 +145,14 @@ pub async fn run(deps: Deps<'_>, plan: Plan, tx: Tx) {
         };
         let outcome = if needs_search {
             send(&tx, AnswerEvent::Status { message: "Searching…".into() }).await?;
-            let o = search::search_all(&deps.cfg.engines, &deps.cfg.search, &route.client, &plan.query).await;
+            // Engines on this server need the direct client (see LocalEngines).
+            let direct = deps.egress.client_for(&ProxyTarget::Direct).await?;
+            let strict = plan.incognito && deps.cfg.incognito.require_tunnel;
+            let local = search::LocalEngines::for_route(&route, &direct, strict);
+            let o = search::search_all(&deps.cfg.engines, &deps.cfg.search, &route.client, local, &plan.query).await;
+            for message in &o.notices {
+                send(&tx, AnswerEvent::Notice { message: message.clone() }).await?;
+            }
             send(&tx, AnswerEvent::Results { outcome: o.clone() }).await?;
             o
         } else {

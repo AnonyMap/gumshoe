@@ -154,6 +154,7 @@ mod tests {
             base_url: Some(base.to_string()),
             api_key: None,
             api_key_env: None,
+            self_routed: false,
         }
     }
 

@@ -160,6 +160,37 @@ pub fn build_client(target: &ProxyTarget, user_agent: &str, follow_redirects: bo
     Ok(b.build()?)
 }
 
+/// True when a URL points at something only reachable from this machine or
+/// its networks: loopback, `localhost`, private / shared (CGNAT, Tailscale) /
+/// link-local IPs, IPv6 ULA and link-local, single-label DNS names (container
+/// DNS, e.g. `searxng`) and local-only suffixes (`host.containers.internal`,
+/// `nas.local`, `box.lan`, `*.home.arpa`). A VPN exit cannot reach these, so
+/// engine traffic to them uses the direct route (see `search::LocalEngines`).
+/// Hostnames are classified by name only: no DNS lookup (invariant 5).
+pub fn is_local_url(url: &str) -> bool {
+    let Ok(u) = url::Url::parse(url) else { return false };
+    let v4_local = |ip: std::net::Ipv4Addr| {
+        let [a, b, ..] = ip.octets();
+        ip.is_loopback() || ip.is_private() || ip.is_link_local() || (a == 100 && (64..128).contains(&b))
+    };
+    match u.host() {
+        Some(url::Host::Ipv4(ip)) => v4_local(ip),
+        Some(url::Host::Ipv6(ip)) => {
+            if let Some(v4) = ip.to_ipv4_mapped() {
+                return v4_local(v4);
+            }
+            let first = ip.segments()[0];
+            ip.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+        Some(url::Host::Domain(name)) => {
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            const LOCAL_SUFFIXES: [&str; 5] = [".localhost", ".internal", ".local", ".lan", ".home.arpa"];
+            name == "localhost" || !name.contains('.') || LOCAL_SUFFIXES.iter().any(|s| name.ends_with(s))
+        }
+        None => false,
+    }
+}
+
 /// `socks5://user:pass@host:port` (or `socks5h://`) → [`ProxyTarget::Socks5`].
 pub fn parse_socks_url(raw: &str) -> anyhow::Result<ProxyTarget> {
     let parsed = url::Url::parse(raw).map_err(|e| anyhow::anyhow!("bad SOCKS URL: {e}"))?;
@@ -201,6 +232,31 @@ pub async fn check_ip(route: &RouteHandle, ip_check_url: &str) -> anyhow::Result
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn is_local_url_classifies_hosts() {
+        assert!(is_local_url("http://searxng:8080/search"));
+        assert!(is_local_url("http://localhost:8080/v1"));
+        assert!(is_local_url("http://127.0.0.1:8080"));
+        assert!(is_local_url("http://192.168.88.22:3000"));
+        assert!(is_local_url("http://10.0.0.5"));
+        assert!(is_local_url("http://[::1]:8080"));
+        assert!(is_local_url("http://host.containers.internal:8888"));
+        assert!(is_local_url("http://nas.local/searxng"));
+        assert!(is_local_url("http://search.home.arpa"));
+        assert!(is_local_url("http://100.101.102.103:8080")); // Tailscale / CGNAT
+        assert!(is_local_url("http://[fe80::1]:8080"));
+        assert!(is_local_url("http://[fd00::5]"));
+        assert!(is_local_url("http://[::ffff:192.168.1.2]"));
+        assert!(!is_local_url("http://[::ffff:8.8.8.8]"));
+        assert!(!is_local_url("http://100.200.1.1")); // outside 100.64.0.0/10
+        assert!(!is_local_url("https://searx.example.org"));
+        assert!(!is_local_url("not a url"));
+        assert!(!is_local_url("https://api.deepinfra.com/v1/openai"));
+        assert!(!is_local_url("https://html.duckduckgo.com/html"));
+        assert!(!is_local_url("https://api.search.brave.com/res/v1/web/search"));
+    }
+
     use std::sync::{Arc, Mutex as StdMutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};

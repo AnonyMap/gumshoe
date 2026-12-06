@@ -66,6 +66,7 @@ impl Default for Config {
                 base_url: None,
                 api_key: None,
                 api_key_env: None,
+                self_routed: false,
             }],
             providers: Vec::new(),
             ai: AiConfig::default(),
@@ -205,6 +206,13 @@ pub struct EngineConfig {
     pub api_key: Option<String>,
     #[serde(default)]
     pub api_key_env: Option<String>,
+    /// For an engine on this machine or its container network (e.g. the
+    /// bundled SearXNG): its own upstream traffic already leaves through your
+    /// tunnel (SearXNG `outgoing.proxies`). Without this, Gumshoe warns when
+    /// such an engine is used on a tunnel route (it searches from this
+    /// server's IP) and skips it in incognito with `require_tunnel`.
+    #[serde(default)]
+    pub self_routed: bool,
 }
 
 /// An OpenAI-compatible chat-completions endpoint.
@@ -742,6 +750,7 @@ impl Config {
             base_url: None,
             api_key: None,
             api_key_env: None,
+            self_routed: false,
         }];
         c.providers = vec![ProviderConfig {
             name: "demo-llm".into(),

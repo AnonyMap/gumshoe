@@ -197,6 +197,48 @@ async fn policy_errors_are_400_with_message() {
     assert!(body.contains("requires a tunnel"));
 }
 
+/// An engine on this server (the bundled SearXNG) can't be reached through a
+/// tunnel. Normal tunnelled searches use it directly and say so; incognito
+/// with require_tunnel skips it instead of searching from this server's IP.
+#[tokio::test]
+async fn local_engines_on_tunnel_routes_warn_or_fail_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = demo_config(dir.path());
+    cfg.engines.push(gumshoe::config::EngineConfig {
+        name: "searxng".into(),
+        kind: gumshoe::config::EngineKind::Searxng,
+        enabled: true,
+        weight: 1.0,
+        // Nothing listens here; the engine's own failure doesn't matter.
+        base_url: Some("http://127.0.0.1:9".into()),
+        api_key: None,
+        api_key_env: None,
+        self_routed: false,
+    });
+    cfg.tunnels.push(gumshoe::config::TunnelConfig {
+        name: "vpn".into(),
+        kind: gumshoe::config::TunnelKind::Socks5,
+        config_file: None,
+        url: Some("socks5://127.0.0.1:9".into()),
+    });
+    cfg.incognito.require_tunnel = true;
+    let (app, _) = app(cfg);
+
+    let ask = |incognito: bool| {
+        post_json("/api/answer", json!({"query": "rust", "mode": "results", "incognito": incognito, "tunnel": "vpn"}))
+    };
+    let evs = events(&send(&app, ask(false)).await.2);
+    let notices: Vec<&str> =
+        evs.iter().filter(|e| e["type"] == "notice").filter_map(|e| e["message"].as_str()).collect();
+    assert!(notices.iter().any(|n| n.contains("searxng") && n.contains("not through vpn")), "{notices:?}");
+
+    let evs = events(&send(&app, ask(true)).await.2);
+    let results = evs.iter().find(|e| e["type"] == "results").expect("results event");
+    let errors = results["outcome"]["errors"].as_array().unwrap();
+    let searx = errors.iter().find(|e| e["engine"] == "searxng").expect("searxng reported");
+    assert!(searx["message"].as_str().unwrap().starts_with("skipped"), "{searx}");
+}
+
 #[tokio::test]
 async fn settings_never_expose_secrets_and_keep_them_on_save() {
     let dir = tempfile::tempdir().unwrap();

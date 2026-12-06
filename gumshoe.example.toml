@@ -56,6 +56,12 @@ kind = "searxng"         # needs `json` in SearXNG's search.formats
 enabled = false
 base_url = "http://searxng:8080"
 weight = 1.2
+# An engine on this server (like this SearXNG) can't be reached through a
+# tunnel, so it is always called directly. SearXNG then queries its upstream
+# engines from this server's own IP: on a tunnel route Gumshoe says so, and in
+# incognito with require_tunnel it skips the engine. If SearXNG's own traffic
+# already goes through your VPN (its outgoing.proxies setting), set:
+# self_routed = true
 
 [[engines]]
 name = "brave"

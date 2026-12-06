@@ -553,6 +553,7 @@ const SCHEMAS = {
     ['name', 'Name', 'text'], ['kind', 'Type', 'select', ['duckduckgo', 'searxng', 'brave', 'mock']],
     ['enabled', 'Enabled', 'bool'], ['weight', 'Weight', 'number'], ['base_url', 'Base URL', 'opt'],
     ['api_key_env', 'API key env var', 'opt'], ['api_key', 'API key', 'secret'],
+    ['self_routed', 'Runs on this server, and its own traffic already uses my tunnel', 'bool'],
   ],
   providers: [
     ['name', 'Name', 'text'], ['base_url', 'Base URL (with /v1)', 'text'], ['model', 'Model', 'text'],
