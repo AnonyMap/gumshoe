@@ -104,7 +104,7 @@ Use the browser's "add search engine" option (Gumshoe advertises OpenSearch), or
 
 ## Tunnels (WireGuard)
 
-Settings → Tunnels: paste or upload a WireGuard `.conf` from your VPN provider, then click **Test** to see the exit IP. Pick a tunnel per search in the Route menu, or set defaults under Settings → Privacy. `incognito.require_tunnel = true` refuses incognito searches without one.
+Settings → Tunnels: paste or upload a WireGuard `.conf` from your VPN provider, then click **Test** to see the exit IP. Pick a tunnel per search in the Route menu, or set defaults under Settings → Privacy. Incognito switches to your VPN automatically: the first tunnel, unless "When I go incognito, search through" (Settings → Privacy) names another one or "No VPN". `incognito.require_tunnel = true` refuses incognito searches without one.
 
 ## systemd instead of compose
 

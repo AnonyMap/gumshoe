@@ -17,9 +17,10 @@ A self-hosted search engine for your own AI server. It searches several engines 
 - **Agent**: streams a Hermes run with its tool calls visible. Hermes searches *through* Gumshoe (MCP tools `web_search` and `fetch_page`), so it uses your engines and your tunnel.
 - **Swap the model in one click**: Settings → AI picks the model Hermes uses from your provider's own model list (DeepInfra, OpenRouter, llama.cpp, vLLM, Ollama…), or lets a model answer directly. Simple settings show the everyday choices; Advanced adds API keys, extra model endpoints, engines, Hermes instances and the raw config.
 - **SOUL.md**: ships a search-tuned SOUL for Hermes, editable in Settings, delivered to each instance as a file or a system prompt.
-- **Incognito**: no history, no saved answers, no query in URLs, optional "tunnel required" and "local models only" rules, and a throwaway Hermes behind a fail-closed egress gateway. Details and limits: [docs/PRIVACY.md](docs/PRIVACY.md).
+- **Incognito**: switches to your VPN by itself, no history, no saved answers, no query in URLs, optional "tunnel required" and "local models only" rules, and a throwaway Hermes behind a fail-closed egress gateway. Details and limits: [docs/PRIVACY.md](docs/PRIVACY.md).
 - **WireGuard per search**: upload configs from your VPN provider; each runs in a rootless userspace client (wireproxy). SOCKS5/HTTP proxies work too.
 - **Opens straight to search**: no login for normal use. The password only unlocks Settings, so nobody else can change SOUL.md, Hermes, models or tunnels. See [docs/DEPLOY.md](docs/DEPLOY.md#the-password).
+- **A handwritten logo** that writes itself when the page opens (never in the way of typing; off in Settings → AI)
 - **Light, dark or automatic theme**; incognito switches the page to violet in either.
 - **`gumshoe doctor`** checks a deployment end to end, including that the agent really calls Gumshoe's tools.
 - **One Rust binary**, UI included (no Node, no build step), SQLite for history.
