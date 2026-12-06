@@ -131,6 +131,21 @@ fan_out_deep = true
 fan_out_quick = false     # adds one model call before Quick answers
 fan_out_queries = 3
 
+# ── Research mode (Local Deep Research) ────────────────────────────────────
+# Long reports from Local Deep Research, in its own container
+# (./install.sh --research turns this on). LDR searches through Gumshoe
+# (/searxng/<search token>: your engines, your route) and uses the same model
+# endpoint as Hermes. Never available in incognito: LDR keeps its reports.
+[research]
+enabled = false
+base_url = "http://gumshoe-research:5000"
+username = "gumshoe"                        # Gumshoe's LDR account, created on first use
+password_env = "GUMSHOE_RESEARCH_PASSWORD"
+search_token_env = "GUMSHOE_RESEARCH_SEARCH_TOKEN"
+depth = "quick"          # quick (a summary, minutes) | detailed (a full report, longer)
+read_pages = true        # false = LDR works from search snippets only, all via Gumshoe
+timeout_secs = 1800
+
 # ── Hermes Agent instances (Agent mode) ─────────────────────────────────────
 # The two Hermes containers in deploy/compose.yaml are "managed": Gumshoe
 # writes their Hermes config.yaml (only Gumshoe's search tools, no memory, and

@@ -84,6 +84,16 @@ pub async fn run(state: &SharedState, deep: bool) -> Vec<Check> {
             out.push(check_agent(state, &cfg, inst).await);
         }
     }
+    // Research mode (Local Deep Research), when installed.
+    if cfg.research.enabled && !cfg.research.base_url.starts_with("mock:") {
+        out.push(match crate::research::check(&state.egress, &cfg).await {
+            Ok(m) => Check::pass("research", m),
+            Err(e) => Check::fail(
+                "research",
+                format!("{e}. Is the gumshoe-research container running? (./install.sh --research)"),
+            ),
+        });
+    }
     out
 }
 

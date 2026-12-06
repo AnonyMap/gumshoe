@@ -13,7 +13,8 @@ A self-hosted search engine for your own AI server. It searches several engines 
 - **Results**: DuckDuckGo, SearXNG and Brave queried in parallel, merged with reciprocal-rank fusion, de-duplicated.
 - **AI by Gumshoe's own Hermes**: Gumshoe installs **its own isolated Hermes container**, configured automatically (model, tools, MCP), and it writes every answer by default. A status light in the header says whether it is ready, and each answer says which Hermes and model wrote it.
 - **Quick answer**: a short answer from the top results, every claim cited `[n]`.
-- **Deep dive**: reads the top pages, summarises each one, then writes a detailed answer with a TL;DR and a "where sources disagree" section.
+- **Deep dive**: reads the top pages, summarises each one, then writes a detailed answer with a TL;DR and a "where sources disagree" section. Like Google's AI Mode, it first fans the question out into a few extra searches and merges them.
+- **Research**: a full report from [Local Deep Research](https://github.com/LearningCircuit/local-deep-research) after several rounds of searching and reading, with live progress (`./install.sh --research`; searches go through Gumshoe). See [docs/RESEARCH.md](docs/RESEARCH.md).
 - **Agent**: streams a Hermes run with its tool calls visible. Hermes searches *through* Gumshoe (MCP tools `web_search` and `fetch_page`), so it uses your engines and your tunnel.
 - **Swap the model in one click**: Settings → AI picks the model Hermes uses from your provider's own model list (DeepInfra, OpenRouter, llama.cpp, vLLM, Ollama…), or lets a model answer directly. Simple settings show the everyday choices; Advanced adds API keys, extra model endpoints, engines, Hermes instances and the raw config.
 - **SOUL.md**: ships a search-tuned SOUL for Hermes, editable in Settings, delivered to each instance as a file or a system prompt.

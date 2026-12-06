@@ -49,6 +49,61 @@ pub struct Config {
     pub gateway: GatewayConfig,
     pub mcp: McpConfig,
     pub ui: UiConfig,
+    /// "Research" mode: long, iterative reports from Local Deep Research.
+    pub research: ResearchConfig,
+}
+
+/// Local Deep Research (https://github.com/LearningCircuit/local-deep-research)
+/// as Gumshoe's "Research" mode. It runs in its own container (compose
+/// profile `research`), searches through Gumshoe (`/searxng/<token>`, so your
+/// engines and route), and uses the same model endpoint as Hermes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ResearchConfig {
+    pub enabled: bool,
+    /// LDR's web/API address on the container network.
+    pub base_url: String,
+    /// Gumshoe's own LDR account (created on first use).
+    pub username: String,
+    pub password: Option<String>,
+    pub password_env: Option<String>,
+    /// Secret path segment of the search endpoint LDR uses
+    /// (`/searxng/<token>`).
+    pub search_token: Option<String>,
+    pub search_token_env: Option<String>,
+    /// `quick` (a summary in a few minutes) or `detailed` (a full report).
+    pub depth: ResearchDepth,
+    /// Let LDR open and read pages itself. Better reports, but page visits
+    /// come from this server, not through your route. Off = LDR works from
+    /// search snippets only, all of which come through Gumshoe.
+    pub read_pages: bool,
+    /// Give up after this long.
+    pub timeout_secs: u64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ResearchDepth {
+    #[default]
+    Quick,
+    Detailed,
+}
+
+impl Default for ResearchConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            base_url: "http://gumshoe-research:5000".into(),
+            username: "gumshoe".into(),
+            password: None,
+            password_env: Some("GUMSHOE_RESEARCH_PASSWORD".into()),
+            search_token: None,
+            search_token_env: Some("GUMSHOE_RESEARCH_SEARCH_TOKEN".into()),
+            depth: ResearchDepth::Quick,
+            read_pages: true,
+            timeout_secs: 30 * 60,
+        }
+    }
 }
 
 impl Default for Config {
@@ -78,6 +133,7 @@ impl Default for Config {
             gateway: GatewayConfig::default(),
             mcp: McpConfig::default(),
             ui: UiConfig::default(),
+            research: ResearchConfig::default(),
         }
     }
 }
@@ -170,6 +226,7 @@ impl Default for AuthConfig {
                 crate::policy::Mode::Quick,
                 crate::policy::Mode::Deep,
                 crate::policy::Mode::Agent,
+                crate::policy::Mode::Research,
             ],
         }
     }
@@ -863,6 +920,8 @@ impl Config {
         hide(&mut c.gateway.token);
         hide(&mut c.mcp.token);
         hide(&mut c.mcp.incognito_token);
+        hide(&mut c.research.password);
+        hide(&mut c.research.search_token);
         // Proxy URLs can embed credentials (`socks5://user:pass@host`).
         for t in &mut c.tunnels {
             if let Some(u) = t.url.as_mut()
@@ -897,6 +956,8 @@ impl Config {
         keep(&mut self.gateway.token, Some(&old.gateway.token));
         keep(&mut self.mcp.token, Some(&old.mcp.token));
         keep(&mut self.mcp.incognito_token, Some(&old.mcp.incognito_token));
+        keep(&mut self.research.password, Some(&old.research.password));
+        keep(&mut self.research.search_token, Some(&old.research.search_token));
         for t in &mut self.tunnels {
             let Some(u) = t.url.as_mut() else { continue };
             if !u.contains(REDACTED) {
@@ -976,6 +1037,9 @@ impl Config {
             managed: None,
         }];
         c.agent.default_instance = Some("demo-hermes".into());
+        // Research mode without Local Deep Research: a simulated run.
+        c.research.enabled = true;
+        c.research.base_url = "mock://local-deep-research".into();
         c
     }
 }

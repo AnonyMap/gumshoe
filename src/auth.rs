@@ -124,6 +124,8 @@ fn exempt(path: &str) -> bool {
         || path == "/healthz"
         || path == "/opensearch.xml"
         || path == "/mcp"
+        // Token in the path, checked by the handler (research.rs).
+        || path.starts_with("/searxng/")
         || path.starts_with("/assets/")
 }
 

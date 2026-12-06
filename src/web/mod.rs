@@ -61,6 +61,9 @@ pub fn router(state: SharedState) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/opensearch.xml", get(opensearch))
         .route("/assets/{file}", get(asset))
+        // Search endpoint for Local Deep Research (token in the path; see research.rs).
+        .route("/searxng/{token}", get(searxng_root))
+        .route("/searxng/{token}/search", get(searxng_search))
         .route("/mcp", post(mcp::handle).get(mcp::method_not_allowed).delete(mcp::method_not_allowed))
         .merge(api)
         .layer(middleware::from_fn_with_state(state.clone(), auth::require_auth))
@@ -96,6 +99,39 @@ async fn security_headers(req: Request, next: Next) -> Response {
          frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
     );
     resp
+}
+
+#[derive(Deserialize)]
+struct SearxngQuery {
+    #[serde(default)]
+    q: String,
+}
+
+/// LDR checks that its "SearXNG instance" answers before searching.
+async fn searxng_root(State(state): State<SharedState>, Path(token): Path<String>) -> Response {
+    if !crate::research::search_token_ok(&state.config(), &token) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    "Gumshoe search for Local Deep Research".into_response()
+}
+
+/// SearXNG-compatible JSON search for LDR (see `research::searxng_search`).
+async fn searxng_search(
+    State(state): State<SharedState>,
+    Path(token): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<SearxngQuery>,
+) -> Response {
+    // 404, not 401: don't advertise that something lives here.
+    if !crate::research::search_token_ok(&state.config(), &token) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if q.q.trim().is_empty() {
+        return (StatusCode::BAD_REQUEST, "missing q").into_response();
+    }
+    match crate::research::searxng_search(&state, &q.q).await {
+        Ok(v) => axum::Json(v).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
+    }
 }
 
 async fn index() -> Html<&'static str> {

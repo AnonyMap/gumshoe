@@ -85,6 +85,9 @@ enum Command {
         /// password) or everything.
         #[arg(long)]
         protect: Option<String>,
+        /// Turn on Research mode (Local Deep Research, compose profile `research`).
+        #[arg(long)]
+        research: Option<bool>,
     },
     /// Check a deployment end to end: engines, model, Hermes and its MCP
     /// connection. Run inside the container: `podman exec gumshoe gumshoe doctor`.
@@ -136,6 +139,7 @@ async fn main() -> anyhow::Result<()> {
             default_mode,
             auth,
             protect,
+            research,
         } => {
             let mut cfg =
                 if config.exists() { Config::load(&config)? } else { toml::from_str::<Config>(EXAMPLE_CONFIG)? };
@@ -152,6 +156,9 @@ async fn main() -> anyhow::Result<()> {
             if let Some(a) = auth {
                 cfg.auth.mode = serde_json::from_value(serde_json::Value::String(a.clone()))
                     .map_err(|_| anyhow::anyhow!("--auth must be password, proxy or none (got {a})"))?;
+            }
+            if let Some(r) = research {
+                cfg.research.enabled = r;
             }
             if let Some(p) = protect {
                 cfg.auth.protect = serde_json::from_value(serde_json::Value::String(p.clone()))

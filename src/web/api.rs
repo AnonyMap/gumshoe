@@ -60,7 +60,9 @@ pub async fn meta(State(st): State<SharedState>, role: Option<Extension<Role>>) 
         "role": role,
         "protect": c.auth.protect,
         // What a visitor may use; the admin may use everything.
-        "allowed_modes": if role == Role::Visitor { json!(c.auth.visitor_modes) } else { json!(["results", "quick", "deep", "agent"]) },
+        "allowed_modes": if role == Role::Visitor { json!(c.auth.visitor_modes) } else { json!(["results", "quick", "deep", "agent", "research"]) },
+        // Research mode needs Local Deep Research (install.sh --research).
+        "research_enabled": c.research.enabled,
         "history_allowed": role == Role::Admin || c.auth.visitor_history,
         "default_mode": c.ui.default_mode,
         "handwriting": c.ui.handwriting,

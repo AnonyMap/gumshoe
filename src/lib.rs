@@ -7,6 +7,7 @@ pub mod hermes;
 pub mod llm;
 pub mod mcp;
 pub mod policy;
+pub mod research;
 pub mod search;
 pub mod state;
 pub mod store;

@@ -17,6 +17,8 @@ Each guarantee is enforced in code and covered by tests (file and test names in 
 9. **Honest warnings.** When something still leaves the tunnel (a cloud model called directly, an agent without the gateway), the UI says so before the answer. [`policy.rs` R5]
 10. **Queries are never logged** by Gumshoe at any log level, in either mode. Engine errors are logged without the query. The gateway logs no destinations.
 
+Research mode (Local Deep Research) is refused in incognito, because LDR keeps every report in its own database. [`policy.rs` R6]
+
 ## What it does not protect against
 
 - **Your browser and device.** Use a private window too; extensions, the OS and anyone with access to the device are out of scope.

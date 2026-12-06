@@ -107,6 +107,19 @@
     return sse(async (send) => {
       if (mode !== 'results') send({ type: 'status', message: 'Connecting…' });
       send({ type: 'route', name: req.tunnel || 'direct', incognito: !!req.incognito });
+      if (mode === 'research') {
+        // As the demo server does it: a simulated Local Deep Research run.
+        send({ type: 'backend', label: 'Local Deep Research (demo)' });
+        for (const [pct, step] of [[10, 'Generating questions to research'], [35, 'Searching through Gumshoe: 3 queries'],
+          [60, 'Reading and summarising 6 sources'], [85, 'Writing the report']]) {
+          await sleep(350);
+          send({ type: 'step', tool: 'research', detail: step });
+          send({ type: 'status', message: `Researching ${pct}%… (this takes a few minutes)` });
+        }
+        await streamText(send, `# ${q}\n\n## Summary\n\nA research report on **${q}**, written by Local Deep Research after several rounds of searching and reading. In a real install this takes a few minutes and cites every claim.\n\n## Findings\n\n- Each round asks new sub-questions based on what the previous round found.\n- Searches go through Gumshoe, so they use your engines and your route.\n\n_Demo output: install Local Deep Research with \`./install.sh --research\` for real reports._\n`);
+        send({ type: 'done' });
+        return;
+      }
       if (mode === 'quick' || mode === 'deep') send({ type: 'backend', label: BACKEND });
       if (mode === 'deep') {
         // Query fan-out, as the real server does it with the mock model.
