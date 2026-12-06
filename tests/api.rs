@@ -177,6 +177,7 @@ async fn normal_use_needs_no_password_and_settings_need_it() {
             del("/api/tunnels/x"),
             post_json("/api/tunnels/x/test", json!({})),
             post_json("/api/doctor", json!({})),
+            post_json("/api/models", json!({"name": "x", "base_url": "http://x/v1", "model": "m"})),
         ]
     };
     for req in locked() {
@@ -635,4 +636,47 @@ async fn doctor_runs_from_the_ui() {
     let v: Value = serde_json::from_str(&body).unwrap();
     let checks = v["checks"].as_array().unwrap();
     assert!(checks.iter().any(|c| c["name"] == "engine demo-web" && c["status"] == "pass"), "{body}");
+}
+
+/// Settings' model dropdown: the server lists the endpoint's models with the
+/// stored key, which is only ever sent to the host it was stored for.
+#[tokio::test]
+async fn model_dropdown_lists_models_with_the_stored_key() {
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(header("authorization", "Bearer sk-stored-key"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": "b-model"}, {"id": "a-model"}]})))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = demo_config(dir.path());
+    let base = format!("{}/v1/openai", server.uri());
+    cfg.providers.push(gumshoe::config::ProviderConfig {
+        name: "deepinfra".into(),
+        base_url: base.clone(),
+        model: "a-model".into(),
+        api_key: Some("sk-stored-key".into()),
+        api_key_env: None,
+        local: false,
+        temperature: None,
+        kind: gumshoe::config::ProviderKind::Openai,
+        use_egress: false,
+        hermes: None,
+    });
+    let (app, _) = app(cfg);
+    let form = |base_url: &str| json!({"name": "deepinfra", "kind": "openai", "base_url": base_url, "model": "", "api_key": "__gumshoe_redacted__"});
+    let (status, _, body) = send(&app, post_json("/api/models", form(&base))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["models"], json!(["a-model", "b-model"]));
+
+    // Same name, different host: the stored key is not sent there.
+    let other = MockServer::start().await;
+    Mock::given(method("GET")).respond_with(ResponseTemplate::new(401)).mount(&other).await;
+    let (status, _, _) = send(&app, post_json("/api/models", form(&format!("{}/v1", other.uri())))).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    let sent = other.received_requests().await.unwrap();
+    assert!(sent.iter().all(|r| !r.headers.contains_key("authorization")), "stored key leaked to another host");
 }

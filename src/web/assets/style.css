@@ -483,3 +483,10 @@ input.filter { flex: 1; min-width: 12rem; padding: 0.4rem 0.6rem; border: 1px so
 /* Guest mode header: Sign in link and Sign out form sit among the buttons. */
 .sign-out { margin: 0; }
 a.btn { text-decoration: none; display: inline-flex; align-items: center; }
+
+/* Model name box with the provider's model list (datalist) underneath. */
+.model-picker { display: grid; gap: 0.3rem; }
+.picker-row { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.picker-note { color: var(--muted); font-size: var(--s-1); }
+.field:has(.model-picker) { align-items: start; }
+.field:has(.model-picker) > span { padding-top: 0.55rem; }

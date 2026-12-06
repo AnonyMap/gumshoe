@@ -204,6 +204,8 @@
       case path === '/api/soul' && method === 'PUT': soul = body.content; return json({ ok: true, sync: [] });
       case path === '/api/soul/reset': soul = DATA.soul.bundled; return json({ ok: true, content: soul, sync: [] });
       case path === '/api/status': return json(DATA.status);
+      // The real server asks the endpoint for its models; the preview has none.
+      case path === '/api/models' && method === 'POST': return json({ models: [body.model || 'demo-model'] });
       case path === '/api/doctor' && method === 'POST': return json({ checks: [
         { status: 'pass', name: 'data directory', detail: 'nothing is stored: this preview keeps everything in your browser tab' },
         { status: 'pass', name: 'engine demo-web', detail: '8 results' },

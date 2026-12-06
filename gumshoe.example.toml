@@ -109,6 +109,13 @@ api_key_env = "OPENROUTER_API_KEY"
 local = false
 use_egress = false       # true = send LLM traffic through the search route too
 
+# [[providers]]
+# name = "deepinfra"
+# base_url = "https://api.deepinfra.com/v1/openai"
+# model = "zai-org/GLM-4.6"     # Settings → AI lists DeepInfra's models to pick from
+# api_key_env = "DEEPINFRA_API_KEY"
+# local = false
+
 [ai]
 default_provider = "hermes"
 quick_max_sources = 8

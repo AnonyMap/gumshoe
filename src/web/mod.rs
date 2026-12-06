@@ -46,6 +46,7 @@ pub fn router(state: SharedState) -> Router {
         .route("/api/tunnels/{name}/test", post(api::tunnel_test))
         .route("/api/status", get(api::status))
         .route("/api/doctor", post(api::doctor))
+        .route("/api/models", post(api::models))
         .route("/api/unlock", post(api::unlock))
         .route("/api/lock", post(api::lock));
 
