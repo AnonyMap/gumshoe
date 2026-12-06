@@ -15,7 +15,7 @@ A self-hosted search engine for your own AI server. It searches several engines 
 - **Quick answer**: a short answer from the top results, every claim cited `[n]`.
 - **Deep dive**: reads the top pages, summarises each one, then writes a detailed answer with a TL;DR and a "where sources disagree" section.
 - **Agent**: streams a Hermes run with its tool calls visible. Hermes searches *through* Gumshoe (MCP tools `web_search` and `fetch_page`), so it uses your engines and your tunnel.
-- **Swap the model in one click**: Settings → AI picks the model Hermes uses (switches from the next search) or lets a model answer directly. Simple settings show the everyday choices; Advanced adds API keys, extra model endpoints, engines, Hermes instances and the raw config.
+- **Swap the model in one click**: Settings → AI picks the model Hermes uses from your provider's own model list (DeepInfra, OpenRouter, llama.cpp, vLLM, Ollama…), or lets a model answer directly. Simple settings show the everyday choices; Advanced adds API keys, extra model endpoints, engines, Hermes instances and the raw config.
 - **SOUL.md**: ships a search-tuned SOUL for Hermes, editable in Settings, delivered to each instance as a file or a system prompt.
 - **Incognito**: no history, no saved answers, no query in URLs, optional "tunnel required" and "local models only" rules, and a throwaway Hermes behind a fail-closed egress gateway. Details and limits: [docs/PRIVACY.md](docs/PRIVACY.md).
 - **WireGuard per search**: upload configs from your VPN provider; each runs in a rootless userspace client (wireproxy). SOCKS5/HTTP proxies work too.

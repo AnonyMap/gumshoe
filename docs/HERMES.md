@@ -39,7 +39,7 @@ Gumshoe writes each instance's Hermes `config.yaml` to `deploy/data/hermes-seed/
 
 This setup was tested against a real Hermes Agent gateway (2026.9 build): the model sees exactly `mcp__gumshoe__web_search` and `mcp__gumshoe__fetch_page`, calls them, and the answer streams back to Gumshoe along with the tool steps.
 
-**Changing the model:** Settings → AI → "Model Hermes uses". Add another endpoint (llama.cpp on another port, OpenRouter with an API key, …) under Settings → Advanced → Models first. The status light next to the Incognito switch shows "Hermes updating" while Hermes reloads, then "Hermes ready". From the command line, `./install.sh --model-url ... --model ...` does the same.
+**Changing the model:** Settings → AI → "Model Hermes uses": pick the provider, then the model from that provider's own list (Gumshoe asks the provider for it with your key; type to filter, or type any name by hand). Add another provider (llama.cpp on another port, DeepInfra or OpenRouter with an API key, …) under Settings → Advanced → Models first; its Model field has the same list. The status light next to the Incognito switch shows "Hermes updating" while Hermes reloads, then "Hermes ready". From the command line, `./install.sh --model-url ... --model ...` does the same.
 
 **SOUL.md:** the persona and research rules (Settings → SOUL.md) are sent with every request, so edits take effect on the next search with no restart. The SOUL.md file inside the container is a short stub that defers to them.
 

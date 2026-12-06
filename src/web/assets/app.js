@@ -666,7 +666,7 @@ const SCHEMAS = {
     ['self_routed', 'Runs on this server, and its own traffic already uses my tunnel', 'bool'],
   ],
   providers: [
-    ['name', 'Name', 'text'], ['base_url', 'Base URL (with /v1)', 'text'], ['model', 'Model', 'text'],
+    ['name', 'Name', 'text'], ['base_url', 'Base URL (with /v1)', 'text'], ['model', 'Model', 'model'],
     ['api_key_env', 'API key env var', 'opt'], ['api_key', 'API key', 'secret'],
     ['local', 'Runs on my hardware', 'bool'], ['use_egress', 'Send through search route', 'bool'],
     ['temperature', 'Temperature', 'optnum'], ['kind', 'Type', 'select', ['openai', 'hermes', 'mock']],
@@ -697,9 +697,46 @@ const SCHEMAS = {
 
 /** One form row. `onSelect` (optional) runs after a dropdown changes, so a
  *  form can redraw when a choice changes which fields apply. */
+// Model lists fetched from endpoints, per session (keyed by endpoint).
+const MODEL_LISTS = new Map();
+
+/** A model name box with the endpoint's own model list as suggestions
+ *  (POST /api/models: the server asks the endpoint with the stored key, so
+ *  the key never reaches the browser). Typing filters the list; any name
+ *  can still be typed by hand. */
+function modelPicker(p) {
+  const id = `models-${Math.random().toString(36).slice(2)}`;
+  const options = el('datalist', { id });
+  const input = el('input', { type: 'text', list: id, value: p.model || '', placeholder: 'Model name', spellcheck: 'false', autocomplete: 'off',
+    oninput: (e) => (p.model = e.target.value.trim()) });
+  const note = el('small', { class: 'picker-note' });
+  const load = async (fresh) => {
+    if (!p.base_url || kindOf(p) === 'hermes') { note.textContent = ''; return; }
+    const key = `${p.name} ${p.base_url} ${p.api_key ? 'key' : ''} ${p.api_key_env || ''}`;
+    if (fresh || !MODEL_LISTS.has(key)) MODEL_LISTS.set(key, api('/api/models', { method: 'POST', body: p }));
+    note.textContent = 'Loading the model list…';
+    try {
+      const { models } = await MODEL_LISTS.get(key);
+      options.replaceChildren(...models.map((m) => el('option', { value: m })));
+      note.textContent = models.length
+        ? `${models.length} model${models.length === 1 ? '' : 's'} available here: type to filter, or open the list.`
+        : 'This endpoint listed no models; type the name.';
+    } catch (e) {
+      MODEL_LISTS.delete(key);
+      note.textContent = `Couldn't load the model list: ${e.message}`;
+    }
+  };
+  load(false);
+  return el('div', { class: 'model-picker' }, input, options,
+    el('div', { class: 'picker-row' }, note,
+      el('button', { class: 'btn btn-quiet', type: 'button', text: 'Reload list', onclick: () => load(true) })));
+}
+
 function field(obj, [key, label, type, extra], onSelect) {
   let input;
-  if (type === 'bool') {
+  if (type === 'model') {
+    input = modelPicker(obj);
+  } else if (type === 'bool') {
     input = el('input', { type: 'checkbox', checked: !!obj[key], onchange: (e) => (obj[key] = e.target.checked) });
   } else if (type === 'select') {
     input = el('select', { onchange: (e) => {
@@ -796,14 +833,23 @@ function aiChoices() {
       parts.push(el('p', { class: 'form-help', text: 'Hermes is not set up as an answerer. Advanced → Models: add a provider with type "hermes" and the Hermes instance name.' }));
     }
     if (managed.length && endpoints.length) {
-      const current = managed[0].managed.provider || '';
-      const sel = el('select', { onchange: (e) => managed.forEach((h) => (h.managed.provider = e.target.value || null)) },
-        ...(current ? [] : [el('option', { value: '', text: '(Gumshoe\'s default model)' })]),
-        ...endpoints.map((p) => el('option', { value: p.name, text: `${p.name}: ${p.model}${needsKey(p.name)}` })));
+      const current = managed[0].managed.provider || endpoints[0].name;
+      const modelBox = el('div');
+      const showModel = (name) => {
+        const p = endpoints.find((x) => x.name === name);
+        modelBox.replaceChildren(p ? el('div', { class: 'field' }, el('span', { text: 'Model' }), modelPicker(p)) : '');
+      };
+      const sel = el('select', { onchange: (e) => {
+        managed.forEach((h) => (h.managed.provider = e.target.value || null));
+        showModel(e.target.value);
+      } },
+        ...endpoints.map((p) => el('option', { value: p.name, text: `${p.name} (${hostOf(p.base_url)})${needsKey(p.name)}` })));
       sel.value = current;
+      showModel(current);
       parts.push(el('h3', { text: 'Model Hermes uses' }),
-        el('label', { class: 'field' }, el('span', { text: 'Model' }), sel),
-        el('p', { class: 'form-help', text: 'Used by both of Gumshoe\'s Hermes containers (normal and incognito). The switch applies from your next search; Hermes restarts itself in the background to load it fully, which the status light at the top shows. To add a model or an API key, use Advanced → Models.' }));
+        el('label', { class: 'field' }, el('span', { text: 'Provider' }), sel),
+        modelBox,
+        el('p', { class: 'form-help', text: 'Used by both of Gumshoe\'s Hermes containers (normal and incognito). The model list comes from the provider itself. A new choice applies after Save; Hermes restarts itself in the background to load it, which the status light at the top shows. To add a provider such as DeepInfra or OpenRouter, or an API key, use Advanced → Models.' }));
     }
     box.replaceChildren(...parts);
   };

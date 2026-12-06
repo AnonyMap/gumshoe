@@ -256,6 +256,81 @@ fn strip_think_tags(s: &str) -> String {
     out.trim().to_string()
 }
 
+/// Where an OpenAI-compatible server lists its models: `{base_url}/models`
+/// first, then the same request one and two path levels up. Most servers
+/// answer the first (llama.cpp, vLLM, Ollama, OpenRouter); DeepInfra's chat
+/// API lives at `/v1/openai` but lists models at `/v1/models`.
+fn model_list_urls(base_url: &str) -> Vec<String> {
+    let Ok(mut u) = url::Url::parse(base_url.trim_end_matches('/')) else { return Vec::new() };
+    u.set_query(None);
+    let mut segments: Vec<String> =
+        u.path_segments().map(|s| s.filter(|x| !x.is_empty()).map(String::from).collect()).unwrap_or_default();
+    let mut urls = Vec::new();
+    for _ in 0..3 {
+        let mut candidate = u.clone();
+        let path = segments.iter().chain(std::iter::once(&"models".to_string())).cloned().collect::<Vec<_>>();
+        candidate.set_path(&path.join("/"));
+        urls.push(candidate.to_string());
+        // Keep at least one segment (".../v1/models"): never list the site root.
+        if segments.len() <= 1 {
+            break;
+        }
+        segments.pop();
+    }
+    urls
+}
+
+/// List the model ids an OpenAI-compatible endpoint offers (for the model
+/// dropdown in Settings). Sorted, de-duplicated. `http` must come from
+/// `egress::build_client` (invariant 3).
+pub async fn list_models(http: &reqwest::Client, base_url: &str, api_key: Option<&str>) -> anyhow::Result<Vec<String>> {
+    #[derive(Deserialize)]
+    struct Listing {
+        data: Vec<Entry>,
+    }
+    #[derive(Deserialize)]
+    struct Entry {
+        id: String,
+    }
+    let urls = model_list_urls(base_url);
+    if urls.is_empty() {
+        anyhow::bail!("{base_url:?} is not a valid URL");
+    }
+    let mut last = String::new();
+    let mut answered = false;
+    for url in urls {
+        let mut req = http.get(&url).timeout(Duration::from_secs(15));
+        if let Some(k) = api_key {
+            req = req.bearer_auth(k);
+        }
+        let resp = req.send().await;
+        answered |= resp.is_ok();
+        match resp {
+            Ok(r) if r.status().is_success() => match r.json::<Listing>().await {
+                Ok(l) => {
+                    let mut ids: Vec<String> = l.data.into_iter().map(|e| e.id).filter(|i| !i.is_empty()).collect();
+                    ids.sort_unstable_by_key(|i| i.to_lowercase());
+                    ids.dedup();
+                    return Ok(ids);
+                }
+                Err(e) => last = format!("{url}: not a model list ({e})"),
+            },
+            // A wrong key won't get better one level up: say so now.
+            Ok(r)
+                if r.status() == reqwest::StatusCode::UNAUTHORIZED || r.status() == reqwest::StatusCode::FORBIDDEN =>
+            {
+                anyhow::bail!("{url}: HTTP {}: check the API key", r.status());
+            }
+            Ok(r) => last = format!("{url}: HTTP {}", r.status()),
+            Err(e) => last = format!("{url}: {e}"),
+        }
+    }
+    if !answered {
+        anyhow::bail!("can't reach {base_url}: is the server running? ({last})");
+    }
+    anyhow::bail!("this endpoint doesn't list its models ({last}); type the model name instead")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,5 +433,43 @@ mod tests {
             ("fetch".into(), "{\"url\":\"u\"}".into())
         );
         assert_eq!(tool_progress(&json!({})).0, "tool");
+    }
+
+    #[test]
+    fn model_list_urls_walk_up_the_path() {
+        assert_eq!(
+            model_list_urls("https://api.deepinfra.com/v1/openai"),
+            vec!["https://api.deepinfra.com/v1/openai/models", "https://api.deepinfra.com/v1/models"]
+        );
+        assert_eq!(model_list_urls("http://llama:8081/v1/"), vec!["http://llama:8081/v1/models"]);
+        assert!(model_list_urls("not a url").is_empty());
+    }
+
+    #[tokio::test]
+    async fn lists_models_with_key_and_falls_back_one_level_up() {
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        // Like DeepInfra: chat at /v1/openai, model list at /v1/models.
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .and(header("authorization", "Bearer k-123"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [
+                {"id": "zai-org/GLM-4.6"}, {"id": "Qwen/Qwen3-235B"}, {"id": "Qwen/Qwen3-235B"}, {"id": "meta-llama/Llama-3.3-70B"}
+            ]})))
+            .mount(&server)
+            .await;
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let ids = list_models(&http, &format!("{}/v1/openai", server.uri()), Some("k-123")).await.unwrap();
+        assert_eq!(ids, vec!["meta-llama/Llama-3.3-70B", "Qwen/Qwen3-235B", "zai-org/GLM-4.6"]);
+        // Wrong key: a clear error, not a walk up the path.
+        Mock::given(method("GET"))
+            .and(header("authorization", "Bearer wrong"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&server)
+            .await;
+        let err =
+            list_models(&http, &format!("{}/v1/openai", server.uri()), Some("wrong")).await.unwrap_err().to_string();
+        assert!(err.contains("/v1/openai/models") && err.contains("API key"), "{err}");
     }
 }

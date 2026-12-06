@@ -461,3 +461,42 @@ pub async fn lock(State(st): State<SharedState>, headers: axum::http::HeaderMap)
     }
     resp
 }
+
+/// Model ids an endpoint offers, for the model dropdowns in Settings. Takes
+/// the provider as it is in the form (it may not be saved yet). Admin-only:
+/// not on the visitor allowlist.
+pub async fn models(State(st): State<SharedState>, Json(mut p): Json<crate::config::ProviderConfig>) -> Response {
+    let cfg = st.config();
+    // The form shows a stored key as a placeholder. Use the stored key, but
+    // only for the server it was stored for: an edited URL must not receive
+    // it (invariant 9: secrets don't leave for places you didn't send them).
+    if p.api_key.as_deref() == Some(crate::config::REDACTED) {
+        // Same scheme, host and port.
+        let origin = |u: &str| url::Url::parse(u).ok().map(|u| u.origin()).filter(|o| o.is_tuple());
+        p.api_key = cfg
+            .provider(&p.name)
+            .filter(|saved| origin(&saved.base_url).is_some() && origin(&saved.base_url) == origin(&p.base_url))
+            .and_then(|saved| saved.api_key.clone());
+    }
+    match p.kind {
+        ProviderKind::Mock => return Json(json!({"models": [p.model]})).into_response(),
+        ProviderKind::Hermes => return error(StatusCode::BAD_REQUEST, "Hermes has no model list of its own"),
+        ProviderKind::Openai => {}
+    }
+    let http = if p.use_egress {
+        match st.egress.route(&cfg, &cfg.egress.default_route).await {
+            Ok(r) => r.client,
+            Err(e) => return error(StatusCode::BAD_GATEWAY, format!("route {}: {e}", cfg.egress.default_route)),
+        }
+    } else {
+        match st.egress.client_for(&ProxyTarget::Direct).await {
+            Ok(c) => c,
+            Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, format!("direct egress: {e}")),
+        }
+    };
+    let key = crate::config::resolve_secret(&p.api_key, &p.api_key_env);
+    match crate::llm::list_models(&http, &p.base_url, key.as_deref()).await {
+        Ok(models) => Json(json!({"models": models})).into_response(),
+        Err(e) => error(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
