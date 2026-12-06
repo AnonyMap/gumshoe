@@ -43,17 +43,37 @@ pub fn build_messages(inst: &HermesConfig, soul: &str, query: &str, seed: &[Sear
     messages
 }
 
-/// Request body extras: model/provider overrides.
+/// Request body extras: which model Hermes should use for this request.
+///
+/// * an explicit `model` (+ optional `provider`) override on the instance wins;
+/// * managed instances get the alias of their selected model endpoint, which
+///   the generated config defines under `model_routes` (switches instantly);
+/// * otherwise the virtual model `hermes-agent` (= Hermes's own default).
 pub fn extra_body(inst: &HermesConfig) -> serde_json::Map<String, serde_json::Value> {
     let mut extra = serde_json::Map::new();
-    extra.insert(
-        "model".into(),
-        json!(inst.model.clone().filter(|m| !m.is_empty()).unwrap_or_else(|| DEFAULT_MODEL.into())),
-    );
+    let model = inst
+        .model
+        .clone()
+        .filter(|m| !m.is_empty())
+        .or_else(|| inst.managed.as_ref().and_then(|m| m.provider.clone()))
+        .unwrap_or_else(|| DEFAULT_MODEL.into());
+    extra.insert("model".into(), json!(model));
     if let Some(p) = inst.provider.as_ref().filter(|p| !p.is_empty()) {
         extra.insert("provider".into(), json!(p));
     }
     extra
+}
+
+/// Human-readable name for "who answered", e.g.
+/// `Hermes (gumshoe-hermes) using local-llama`.
+pub fn label(inst: &HermesConfig) -> String {
+    let model =
+        inst.model.clone().filter(|m| !m.is_empty()).or_else(|| inst.managed.as_ref().and_then(|m| m.provider.clone()));
+    match (inst.kind, model) {
+        (HermesKind::Mock, _) => format!("Hermes ({}, demo)", inst.name),
+        (_, Some(m)) => format!("Hermes ({}) using {m}", inst.name),
+        (_, None) => format!("Hermes ({})", inst.name),
+    }
 }
 
 /// Run one agent search, streaming steps and answer text to `tx`.

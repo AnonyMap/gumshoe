@@ -5,7 +5,7 @@ After=gumshoe.service
 [Container]
 Image=docker.io/nousresearch/hermes-agent:latest
 ContainerName=gumshoe-hermes-incognito
-Exec=sh -c "cp /seed/config.yaml /opt/data/config.yaml && cp /seed/SOUL.md /opt/data/SOUL.md && exec hermes gateway run"
+Exec=sh /seed/run.sh
 # HERMES_HOME in RAM: a restart erases every session, memory and log.
 Tmpfs=/opt/data:rw,size=512m,mode=1777
 Environment=API_SERVER_HOST=0.0.0.0 NO_PROXY=gumshoe,localhost,127.0.0.1 no_proxy=gumshoe,localhost,127.0.0.1

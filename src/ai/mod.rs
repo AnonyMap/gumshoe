@@ -72,6 +72,10 @@ pub enum AnswerEvent {
         tool: String,
         detail: String,
     },
+    /// What is writing the answer, e.g. "Hermes (gumshoe-hermes) using local-llama".
+    Backend {
+        label: String,
+    },
     /// Model reasoning text (collapsed in the UI).
     Reasoning {
         text: String,
@@ -161,16 +165,19 @@ pub async fn run(deps: Deps<'_>, plan: Plan, tx: Tx) {
 
         match plan.mode {
             Mode::Results => {}
-            Mode::Quick => {
-                quick(&deps, &route, plan.provider.as_ref().expect("policy sets provider"), &plan.query, &outcome, &tx)
-                    .await?
-            }
-            Mode::Deep => {
-                deep(&deps, &route, plan.provider.as_ref().expect("policy sets provider"), &plan.query, &outcome, &tx)
-                    .await?
+            Mode::Quick | Mode::Deep => {
+                let provider = plan.provider.as_ref().expect("policy sets provider");
+                let backend = Backend::resolve(&deps, &route, provider, plan.instance.as_ref()).await?;
+                send(&tx, AnswerEvent::Backend { label: backend.label.clone() }).await?;
+                if plan.mode == Mode::Quick {
+                    quick(&deps, &backend, &plan.query, &outcome, &tx).await?
+                } else {
+                    deep(&deps, &route, &backend, &plan.query, &outcome, &tx).await?
+                }
             }
             Mode::Agent => {
                 let inst = plan.instance.as_ref().expect("policy sets instance");
+                send(&tx, AnswerEvent::Backend { label: hermes::label(inst) }).await?;
                 hermes::run_agent(&deps, inst, &plan.query, &outcome.results, &tx).await?;
             }
         }
@@ -216,8 +223,7 @@ fn source_refs(results: &[SearchResult]) -> Vec<SourceRef> {
 
 async fn quick(
     deps: &Deps<'_>,
-    route: &RouteHandle,
-    provider: &ProviderConfig,
+    backend: &Backend,
     query: &str,
     outcome: &SearchOutcome,
     tx: &Tx,
@@ -228,16 +234,18 @@ async fn quick(
         return Ok(());
     }
     send(tx, AnswerEvent::Sources { sources: source_refs(&top) }).await?;
-    send(tx, AnswerEvent::Status { message: format!("Asking {}…", provider.name) }).await?;
-    let messages =
-        vec![ChatMessage::system(prompts::QUICK_SYSTEM), ChatMessage::user(prompts::quick_user_prompt(query, &top))];
-    stream_answer(deps, route, provider, MockTask::Quick, messages, tx).await
+    send(tx, AnswerEvent::Status { message: format!("Asking {}…", backend.label) }).await?;
+    let messages = vec![
+        ChatMessage::system(backend.system(prompts::QUICK_SYSTEM)),
+        ChatMessage::user(prompts::quick_user_prompt(query, &top)),
+    ];
+    backend.stream_to(MockTask::Quick, messages, tx).await
 }
 
 async fn deep(
     deps: &Deps<'_>,
     route: &RouteHandle,
-    provider: &ProviderConfig,
+    backend: &Backend,
     query: &str,
     outcome: &SearchOutcome,
     tx: &Tx,
@@ -255,7 +263,7 @@ async fn deep(
     let pages =
         futures::future::join_all(top.iter().map(|r| fetch::fetch_page(route, &r.url, ai.page_char_limit))).await;
 
-    send(tx, AnswerEvent::Status { message: format!("Summarising with {}…", provider.name) }).await?;
+    send(tx, AnswerEvent::Status { message: format!("Summarising with {}…", backend.label) }).await?;
     // Summaries are GPU-bound: limit concurrency (summary_concurrency).
     // Owned items (not `&SearchResult`) keep the future `Send` + `'static`-free
     // of higher-ranked lifetimes, which the spawned handler task requires.
@@ -263,10 +271,10 @@ async fn deep(
         let (summary, fetched) = match page {
             Ok(page) if page.text.len() > 200 => {
                 let messages = vec![
-                    ChatMessage::system(prompts::SUMMARY_SYSTEM),
+                    ChatMessage::system(backend.system(prompts::SUMMARY_SYSTEM)),
                     ChatMessage::user(prompts::summary_user_prompt(query, &result.title, &result.url, &page.text)),
                 ];
-                match complete(deps, route, provider, MockTask::Summary, messages).await {
+                match backend.complete(MockTask::Summary, messages).await {
                     Ok(s) => (s, true),
                     Err(e) => (format!("(summary failed: {e}) {}", result.snippet), false),
                 }
@@ -287,61 +295,100 @@ async fn deep(
     send(tx, AnswerEvent::Status { message: "Writing the answer…".into() }).await?;
     let triples: Vec<(String, String, String)> =
         top.iter().zip(summaries).map(|(r, s)| (r.title.clone(), r.url.clone(), s)).collect();
-    let messages =
-        vec![ChatMessage::system(prompts::DEEP_SYSTEM), ChatMessage::user(prompts::deep_user_prompt(query, &triples))];
-    stream_answer(deps, route, provider, MockTask::Deep, messages, tx).await
+    let messages = vec![
+        ChatMessage::system(backend.system(prompts::DEEP_SYSTEM)),
+        ChatMessage::user(prompts::deep_user_prompt(query, &triples)),
+    ];
+    backend.stream_to(MockTask::Deep, messages, tx).await
 }
 
-/// The HTTP client used for LLM calls: the search route if the provider opts
-/// in (`use_egress`), otherwise direct (local inference must not go through
-/// a VPN exit).
-async fn llm_endpoint(deps: &Deps<'_>, route: &RouteHandle, p: &ProviderConfig) -> anyhow::Result<ChatEndpoint> {
-    let http = if p.use_egress { route.client.clone() } else { deps.egress.client_for(&ProxyTarget::Direct).await? };
-    Ok(ChatEndpoint::for_provider(p, http, Duration::from_secs(deps.cfg.ai.request_timeout_secs)))
+/// Who writes a Quick answer or Deep dive, resolved once per search.
+pub(crate) struct Backend {
+    /// Shown to the user ("Answered by …").
+    pub label: String,
+    /// `None` = the built-in mock (demo mode).
+    endpoint: Option<ChatEndpoint>,
+    /// Answers come from a Hermes agent: tell it to answer from the material
+    /// given rather than run its own tools.
+    via_hermes: bool,
 }
 
-async fn llm_stream(
-    deps: &Deps<'_>,
-    route: &RouteHandle,
-    p: &ProviderConfig,
-    task: MockTask,
-    messages: Vec<ChatMessage>,
-) -> anyhow::Result<std::pin::Pin<Box<dyn Stream<Item = anyhow::Result<LlmEvent>> + Send>>> {
-    Ok(match p.kind {
-        ProviderKind::Mock => Box::pin(mock::stream_text(mock::respond(task, &messages))),
-        ProviderKind::Openai => Box::pin(llm_endpoint(deps, route, p).await?.stream(messages)),
-    })
-}
-
-async fn complete(
-    deps: &Deps<'_>,
-    route: &RouteHandle,
-    p: &ProviderConfig,
-    task: MockTask,
-    messages: Vec<ChatMessage>,
-) -> anyhow::Result<String> {
-    match p.kind {
-        ProviderKind::Mock => Ok(mock::respond(task, &messages)),
-        ProviderKind::Openai => llm_endpoint(deps, route, p).await?.complete(&messages).await,
-    }
-}
-
-/// Stream a completion to the browser as Delta/Reasoning events.
-async fn stream_answer(
-    deps: &Deps<'_>,
-    route: &RouteHandle,
-    p: &ProviderConfig,
-    task: MockTask,
-    messages: Vec<ChatMessage>,
-    tx: &Tx,
-) -> anyhow::Result<()> {
-    let mut stream = llm_stream(deps, route, p, task, messages).await?;
-    while let Some(ev) = stream.next().await {
-        match ev? {
-            LlmEvent::Delta(text) => send(tx, AnswerEvent::Delta { text }).await?,
-            LlmEvent::Reasoning(text) => send(tx, AnswerEvent::Reasoning { text }).await?,
-            LlmEvent::Tool(tool, detail) => send(tx, AnswerEvent::Step { tool, detail }).await?,
+impl Backend {
+    /// * `kind = "openai"`: that endpoint. LLM traffic uses the search route
+    ///   only if the provider opts in (`use_egress`); local inference must not
+    ///   go out through a VPN exit.
+    /// * `kind = "hermes"`: the Hermes instance chosen by policy (the throwaway
+    ///   one in incognito), which uses its own model.
+    /// * `kind = "mock"` or a mock Hermes: canned demo answers.
+    async fn resolve(
+        deps: &Deps<'_>,
+        route: &RouteHandle,
+        p: &ProviderConfig,
+        inst: Option<&crate::config::HermesConfig>,
+    ) -> anyhow::Result<Self> {
+        let direct = || deps.egress.client_for(&ProxyTarget::Direct);
+        match p.kind {
+            ProviderKind::Mock => {
+                Ok(Self { label: format!("{} (demo model)", p.name), endpoint: None, via_hermes: false })
+            }
+            ProviderKind::Openai => {
+                let http = if p.use_egress { route.client.clone() } else { direct().await? };
+                let endpoint =
+                    ChatEndpoint::for_provider(p, http, Duration::from_secs(deps.cfg.ai.request_timeout_secs));
+                Ok(Self { label: format!("{} ({})", p.name, p.model), endpoint: Some(endpoint), via_hermes: false })
+            }
+            ProviderKind::Hermes => {
+                let inst = inst.ok_or_else(|| anyhow::anyhow!("no Hermes instance for provider {:?}", p.name))?;
+                let label = hermes::label(inst);
+                if inst.kind == crate::config::HermesKind::Mock {
+                    return Ok(Self { label, endpoint: None, via_hermes: true });
+                }
+                let endpoint = ChatEndpoint {
+                    http: direct().await?,
+                    base_url: inst.base_url.clone(),
+                    api_key: crate::config::resolve_secret(&inst.api_key, &inst.api_key_env),
+                    // Agent turns are slower than raw completions.
+                    timeout: Duration::from_secs(deps.cfg.ai.request_timeout_secs.max(deps.cfg.agent.timeout_secs)),
+                    extra_body: hermes::extra_body(inst),
+                };
+                Ok(Self { label, endpoint: Some(endpoint), via_hermes: true })
+            }
         }
     }
-    Ok(())
+
+    fn system(&self, base: &str) -> String {
+        if self.via_hermes {
+            format!("{base}\n\nEverything you need is in the user's message. Answer directly; do not call any tools.")
+        } else {
+            base.to_string()
+        }
+    }
+
+    async fn complete(&self, task: MockTask, messages: Vec<ChatMessage>) -> anyhow::Result<String> {
+        match &self.endpoint {
+            None => Ok(mock::respond(task, &messages)),
+            Some(ep) => ep.complete(&messages).await,
+        }
+    }
+
+    /// Stream a completion to the browser as Delta/Reasoning/Step events.
+    async fn stream_to(&self, task: MockTask, messages: Vec<ChatMessage>, tx: &Tx) -> anyhow::Result<()> {
+        let mut stream: std::pin::Pin<Box<dyn Stream<Item = anyhow::Result<LlmEvent>> + Send>> = match &self.endpoint {
+            None => Box::pin(mock::stream_text(mock::respond(task, &messages))),
+            Some(ep) => Box::pin(ep.stream(messages)),
+        };
+        while let Some(ev) = stream.next().await {
+            // Say who failed and where to look; "connection refused" alone
+            // doesn't tell anyone that the Hermes container is down.
+            let ev = ev.map_err(|e| {
+                anyhow::anyhow!("{} did not answer: {e}. Settings → Status shows what is wrong.", self.label)
+            })?;
+            match ev {
+                LlmEvent::Delta(text) => send(tx, AnswerEvent::Delta { text }).await?,
+                LlmEvent::Reasoning(text) => send(tx, AnswerEvent::Reasoning { text }).await?,
+                LlmEvent::Tool(tool, detail) => send(tx, AnswerEvent::Step { tool, detail }).await?,
+            }
+        }
+        Ok(())
+    }
 }

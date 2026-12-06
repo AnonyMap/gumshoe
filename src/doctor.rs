@@ -29,14 +29,15 @@ use crate::llm::{ChatEndpoint, ChatMessage, LlmEvent};
 use crate::search;
 use crate::state::SharedState;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Status {
     Pass,
     Warn,
     Fail,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct Check {
     pub status: Status,
     pub name: String,
@@ -76,7 +77,7 @@ pub async fn run(state: &SharedState, deep: bool) -> Vec<Check> {
     }
     for inst in cfg.hermes.iter().filter(|h| h.kind == HermesKind::Hermes) {
         let api = check_hermes_api(state, inst).await;
-        let reachable = api.status == Status::Pass;
+        let reachable = api.status != Status::Fail;
         out.push(api);
         // The agent round trip only makes sense once the API answers.
         if deep && reachable {
@@ -182,9 +183,23 @@ async fn check_engines(state: &SharedState, cfg: &Config) -> Vec<Check> {
 
 async fn check_model(state: &SharedState, cfg: &Config) -> Check {
     let name = cfg.ai.default_provider.clone().or_else(|| cfg.providers.first().map(|p| p.name.clone()));
-    let Some(p) = name.and_then(|n| cfg.provider(&n).cloned()) else {
+    let Some(mut p) = name.and_then(|n| cfg.provider(&n).cloned()) else {
         return Check::fail("model", "no model provider configured");
     };
+    // AI = Hermes: check the model endpoint that Hermes instance uses (the
+    // Hermes side is checked separately below).
+    if p.kind == ProviderKind::Hermes {
+        let inst = p.hermes.as_deref().and_then(|n| cfg.hermes_instance(n));
+        if inst.is_some_and(|h| h.kind == HermesKind::Mock) {
+            return Check::warn("model", "demo Hermes: canned answers");
+        }
+        let managed = inst.and_then(|h| h.managed.as_ref());
+        match managed.map(|m| hermes::managed::provider_for(cfg, m)) {
+            Some(Ok(mp)) => p = mp.clone(),
+            Some(Err(e)) => return Check::fail("model", e.to_string()),
+            None => return Check::pass("model", "answers come from an external Hermes (it uses its own model)"),
+        }
+    }
     let label = format!("model {}", p.name);
     if p.kind == ProviderKind::Mock {
         return Check::warn(label, "demo mock model");
@@ -204,30 +219,110 @@ async fn check_model(state: &SharedState, cfg: &Config) -> Check {
     }
 }
 
+/// What a quick look at a Hermes API server found. Used by `doctor` and by
+/// the status pill in the UI (`/api/status`).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct HermesProbe {
+    pub name: String,
+    pub ephemeral: bool,
+    /// `/health` answered.
+    pub reachable: bool,
+    /// `/v1/models` accepted our key.
+    pub key_ok: bool,
+    /// The model alias Gumshoe asks for (managed instances).
+    pub model: Option<String>,
+    /// Whether the running Hermes has loaded that alias (`None` = not checked).
+    pub model_loaded: Option<bool>,
+    /// User-facing explanation when something is wrong.
+    pub detail: String,
+}
+
+impl HermesProbe {
+    pub fn ok(&self) -> bool {
+        self.reachable && self.key_ok && self.model_loaded != Some(false)
+    }
+}
+
+pub async fn probe_hermes(client: &reqwest::Client, inst: &HermesConfig) -> HermesProbe {
+    let model =
+        inst.model.clone().filter(|m| !m.is_empty()).or_else(|| inst.managed.as_ref().and_then(|m| m.provider.clone()));
+    let mut p = HermesProbe {
+        name: inst.name.clone(),
+        ephemeral: inst.ephemeral,
+        reachable: false,
+        key_ok: false,
+        model: model.clone(),
+        model_loaded: None,
+        detail: String::new(),
+    };
+    if inst.kind == HermesKind::Mock {
+        p.reachable = true;
+        p.key_ok = true;
+        p.detail = "demo".into();
+        return p;
+    }
+    let Ok(mut health) = url::Url::parse(&inst.base_url) else {
+        p.detail = format!("bad base_url {}", inst.base_url);
+        return p;
+    };
+    health.set_path("/health");
+    if let Err(e) = client.get(health).timeout(Duration::from_secs(4)).send().await.and_then(|r| r.error_for_status()) {
+        p.detail =
+            format!("not reachable at {}: {e}. Is the container running? (It takes ~20 s to start.)", inst.base_url);
+        return p;
+    }
+    p.reachable = true;
+    let models = format!("{}/models", inst.base_url.trim_end_matches('/'));
+    let mut req = client.get(models).timeout(Duration::from_secs(8));
+    if let Some(k) = resolve_secret(&inst.api_key, &inst.api_key_env) {
+        req = req.bearer_auth(k);
+    }
+    match req.send().await {
+        Ok(r) if r.status().is_success() => {
+            p.key_ok = true;
+            // Hermes lists the model_routes aliases it loaded at start.
+            if let (Some(alias), Some(_)) = (&model, &inst.managed) {
+                let ids: Vec<String> = r
+                    .json::<serde_json::Value>()
+                    .await
+                    .ok()
+                    .and_then(|v| v["data"].as_array().cloned())
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|m| m["id"].as_str().map(String::from))
+                    .collect();
+                let loaded = ids.contains(alias);
+                p.model_loaded = Some(loaded);
+                if !loaded {
+                    p.detail = format!(
+                        "running, but it has not loaded model {alias} yet. It restarts itself within seconds of a \
+                         settings change; if this persists, restart the container (it must run sh /seed/run.sh)"
+                    );
+                }
+            }
+        }
+        Ok(r) if r.status().as_u16() == 401 => {
+            p.detail = "key rejected (HTTP 401): HERMES_API_KEY must equal the container's API_SERVER_KEY".into()
+        }
+        Ok(r) => p.detail = format!("HTTP {}", r.status()),
+        Err(e) => p.detail = e.to_string(),
+    }
+    p
+}
+
 async fn check_hermes_api(state: &SharedState, inst: &HermesConfig) -> Check {
     let label = format!("hermes {} API", inst.name);
     let Ok(client) = state.egress.client_for(&ProxyTarget::Direct).await else {
         return Check::fail(label, "no HTTP client");
     };
-    let Ok(mut health) = url::Url::parse(&inst.base_url) else {
-        return Check::fail(label, format!("bad base_url {}", inst.base_url));
-    };
-    health.set_path("/health");
-    if let Err(e) = client.get(health).timeout(Duration::from_secs(5)).send().await.and_then(|r| r.error_for_status()) {
-        return Check::fail(label, format!("not reachable at {}: {e}. Is the container running?", inst.base_url));
-    }
-    let models = format!("{}/models", inst.base_url.trim_end_matches('/'));
-    let mut req = client.get(models).timeout(Duration::from_secs(10));
-    if let Some(k) = resolve_secret(&inst.api_key, &inst.api_key_env) {
-        req = req.bearer_auth(k);
-    }
-    match req.send().await {
-        Ok(r) if r.status().is_success() => Check::pass(label, "reachable, key accepted"),
-        Ok(r) if r.status().as_u16() == 401 => {
-            Check::fail(label, "key rejected (HTTP 401): HERMES_API_KEY must equal the container's API_SERVER_KEY")
+    let p = probe_hermes(&client, inst).await;
+    match (p.reachable && p.key_ok, p.model_loaded) {
+        (false, _) => Check::fail(label, p.detail),
+        (true, Some(false)) => Check::warn(label, p.detail),
+        (true, Some(true)) => {
+            Check::pass(label, format!("reachable, key accepted, model {} loaded", p.model.unwrap_or_default()))
         }
-        Ok(r) => Check::fail(label, format!("HTTP {}", r.status())),
-        Err(e) => Check::fail(label, e.to_string()),
+        (true, None) => Check::pass(label, "reachable, key accepted"),
     }
 }
 

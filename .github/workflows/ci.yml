@@ -52,8 +52,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Start a mock model on the host
         run: |
-          nohup python3 tests/support/mock_llm.py --host 0.0.0.0 --port 8081 > /tmp/mock_llm.log 2>&1 &
-          for i in $(seq 1 10); do curl -fs localhost:8081/v1/models && break; sleep 1; done
+          nohup python3 tests/support/mock_llm.py --host 0.0.0.0 --port 8081 --name LLAMA > /tmp/mock_llm.log 2>&1 &
+          nohup python3 tests/support/mock_llm.py --host 0.0.0.0 --port 8082 --name OTHER > /tmp/mock_llm2.log 2>&1 &
+          for i in $(seq 1 10); do curl -fs localhost:8081/v1/models && curl -fs localhost:8082/v1/models && break; sleep 1; done
       - name: Install (builds image, starts Gumshoe + both Hermes containers, runs doctor)
         run: |
           ./install.sh --engine docker --no-password \
@@ -83,6 +84,23 @@ jobs:
             -d '{"query":"ci agent","mode":"agent"}' localhost:8080/api/answer | tee agent.txt
           grep -q '"tool":"mcp__gumshoe__web_search"' agent.txt
           grep -q '"text":"ANSWER "' agent.txt   # streamed word by word; Hermes prefixes the first word with newlines
+      - name: Quick answers come from Gumshoe's Hermes by default
+        run: |
+          # DuckDuckGo often shows CI runners a bot check; Quick needs results
+          # to answer from, so add the built-in mock engine for these steps.
+          curl -fsS localhost:8080/api/settings > settings.json
+          python3 -c "import json; s=json.load(open('settings.json')); s['engines'].append({'name':'ci-mock','kind':'mock','enabled':True,'weight':1.0}); json.dump(s,open('settings.json','w'))"
+          curl -fsS -X PUT -H 'X-Gumshoe: 1' -H 'Content-Type: application/json' --data @settings.json localhost:8080/api/settings
+          ask() { curl -fsS -N -X POST -H 'X-Gumshoe: 1' -H 'Content-Type: application/json' \
+            -d "{\"query\":\"ci quick\",\"mode\":\"quick\",\"incognito\":$1}" localhost:8080/api/answer; }
+          ask false | tee quick.txt
+          grep -q '"type":"backend","label":"Hermes (gumshoe-hermes) using local-llama"' quick.txt
+          grep -q '"text":"LLAMA "' quick.txt
+          ask true | tee quick-incog.txt
+          grep -q '"label":"Hermes (gumshoe-hermes-incognito) using local-llama"' quick-incog.txt
+          grep -q '"text":"LLAMA "' quick-incog.txt
+          curl -fsS localhost:8080/api/status | tee status.json
+          python3 -c "import json; s=json.load(open('status.json')); assert all(h['reachable'] and h['key_ok'] and h['model_loaded'] for h in s['hermes']), s"
       - name: Incognito agent search (through the gateway)
         run: |
           curl -fsS -N -X POST -H 'X-Gumshoe: 1' -H 'Content-Type: application/json' \
@@ -90,9 +108,34 @@ jobs:
           grep -q '"incognito":true' incog.txt
           grep -q '"tool":"mcp__gumshoe__web_search"' incog.txt
           grep -q '"text":"ANSWER "' incog.txt
+      - name: Switching Hermes's model in Settings applies without a manual restart
+        run: |
+          curl -fsS localhost:8080/api/settings > settings.json
+          python3 - <<'PY'
+          import json
+          s = json.load(open('settings.json'))
+          s['providers'].append({'name': 'other', 'kind': 'openai', 'base_url': 'http://host.containers.internal:8082/v1',
+                                 'model': 'mock-model', 'local': True, 'api_key': 'sk-ci-route-key'})
+          for h in s['hermes']:
+              if h.get('managed'):
+                  h['managed']['provider'] = 'other'
+          json.dump(s, open('settings.json', 'w'))
+          PY
+          curl -fsS -X PUT -H 'X-Gumshoe: 1' -H 'Content-Type: application/json' --data @settings.json localhost:8080/api/settings
+          # run.sh notices the new config and restarts Hermes; wait until it has loaded the new route.
+          for i in $(seq 1 60); do
+            curl -fsS localhost:8080/api/status > status.json || true
+            python3 -c "import json,sys; s=json.load(open('status.json')); h=s['hermes'][0]; sys.exit(0 if h['model']=='other' and h['model_loaded'] else 1)" && break
+            sleep 3
+          done
+          sleep 10   # MCP reconnects a few seconds after the gateway
+          curl -fsS -N -X POST -H 'X-Gumshoe: 1' -H 'Content-Type: application/json' \
+            -d '{"query":"ci switch","mode":"quick"}' localhost:8080/api/answer | tee switched.txt
+          grep -q '"label":"Hermes (gumshoe-hermes) using other"' switched.txt
+          grep -q '"text":"OTHER "' switched.txt
       - name: Logs
         if: always()
         run: |
           docker compose -f deploy/compose.yaml logs --no-color --tail 150 || true
-          echo "--- mock model"; tail -50 /tmp/mock_llm.log || true
+          echo "--- mock models"; tail -50 /tmp/mock_llm.log /tmp/mock_llm2.log || true
           echo "--- generated Hermes config"; cat deploy/data/hermes-seed/config.yaml || true

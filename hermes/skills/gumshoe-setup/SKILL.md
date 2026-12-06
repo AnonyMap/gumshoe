@@ -31,5 +31,5 @@ Merge `deploy/hermes-config.snippet.yaml` into this Hermes's `config.yaml`, add 
 ## Update
 
 ```sh
-cd gumshoe && git pull && ./install.sh && podman restart gumshoe-hermes gumshoe-hermes-incognito
+cd gumshoe && git pull && ./install.sh
 ```

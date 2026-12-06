@@ -220,7 +220,11 @@ pub struct EngineConfig {
 pub struct ProviderConfig {
     pub name: String,
     /// Base URL INCLUDING `/v1`, e.g. `http://host.containers.internal:8080/v1`.
+    /// Unused for `kind = "hermes"`.
+    #[serde(default)]
     pub base_url: String,
+    /// Model name at that endpoint. Unused for `kind = "hermes"`.
+    #[serde(default)]
     pub model: String,
     #[serde(default)]
     pub api_key: Option<String>,
@@ -239,13 +243,22 @@ pub struct ProviderConfig {
     /// because local endpoints are not reachable through a VPN exit.
     #[serde(default)]
     pub use_egress: bool,
+    /// `kind = "hermes"` only: the `[[hermes]]` instance that answers. In
+    /// incognito Gumshoe uses the throwaway (ephemeral) instance instead.
+    #[serde(default)]
+    pub hermes: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ProviderKind {
+    /// Any OpenAI-compatible endpoint.
     #[default]
     Openai,
+    /// Answers come from a Hermes instance (which uses its own model). This is
+    /// the default: Gumshoe's AI goes through its personal Hermes.
+    Hermes,
+    /// Canned answers for demo mode and tests.
     Mock,
 }
 
@@ -571,7 +584,16 @@ impl Config {
     /// Load and validate a config file.
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let text = std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("reading {}: {e}", path.display()))?;
-        let cfg: Config = toml::from_str(&text)?;
+        let mut cfg: Config = toml::from_str(&text)?;
+        if cfg.normalize() {
+            cfg.validate()?;
+            // Best effort: persist the upgrade so Settings shows it. A read-only
+            // config still works (the upgrade is redone on every start).
+            match cfg.save(path) {
+                Ok(()) => tracing::info!("config upgraded: AI answers now go through Gumshoe's Hermes by default"),
+                Err(e) => tracing::warn!("config upgraded in memory but not saved: {e}"),
+            }
+        }
         cfg.validate()?;
         Ok(cfg)
     }
@@ -633,12 +655,29 @@ impl Config {
                 _ => {}
             }
         }
+        for p in &self.providers {
+            match p.kind {
+                ProviderKind::Openai if p.base_url.trim().is_empty() || p.model.trim().is_empty() => {
+                    anyhow::bail!("provider {:?}: needs base_url and model", p.name)
+                }
+                ProviderKind::Hermes => {
+                    let inst = p.hermes.as_deref().unwrap_or("");
+                    if self.hermes_instance(inst).is_none() {
+                        anyhow::bail!("provider {:?}: hermes = {inst:?} is not a [[hermes]] name", p.name);
+                    }
+                }
+                _ => {}
+            }
+        }
         for h in &self.hermes {
-            if let Some(m) = &h.managed
-                && let Some(p) = &m.provider
-                && self.provider(p).is_none()
-            {
-                anyhow::bail!("hermes {:?}: managed.provider {p:?} is not a [[providers]] name", h.name);
+            if let Some(p) = h.managed.as_ref().and_then(|m| m.provider.as_ref()) {
+                match self.provider(p) {
+                    None => anyhow::bail!("hermes {:?}: managed.provider {p:?} is not a [[providers]] name", h.name),
+                    Some(pc) if pc.kind == ProviderKind::Hermes => {
+                        anyhow::bail!("hermes {:?}: managed.provider must be a model endpoint, not Hermes", h.name)
+                    }
+                    _ => {}
+                }
             }
             if h.soul_mode == SoulMode::File && h.soul_path.is_none() {
                 anyhow::bail!("hermes {:?}: soul_mode=file needs soul_path", h.name);
@@ -659,6 +698,83 @@ impl Config {
     }
     pub fn hermes_instance(&self, name: &str) -> Option<&HermesConfig> {
         self.hermes.iter().find(|h| h.name == name)
+    }
+
+    /// Does this provider's model run on your own hardware? For a Hermes
+    /// provider that is decided by the model the Hermes instance uses.
+    pub fn provider_is_local(&self, p: &ProviderConfig) -> bool {
+        if p.kind != ProviderKind::Hermes {
+            return p.local;
+        }
+        self.hermes_instance(p.hermes.as_deref().unwrap_or(""))
+            .and_then(|h| h.managed.as_ref())
+            .and_then(|m| crate::hermes::managed::provider_for(self, m).ok())
+            .map_or(p.local, |mp| mp.local)
+    }
+
+    /// Hosts the incognito gateway always dials directly: `gateway.direct_hosts`
+    /// plus every model endpoint marked local (the throwaway Hermes must reach
+    /// whichever local model it is switched to, and never through a VPN exit).
+    pub fn gateway_direct_hosts(&self) -> Vec<String> {
+        let mut hosts = self.gateway.direct_hosts.clone();
+        for p in self.providers.iter().filter(|p| p.kind == ProviderKind::Openai && p.local) {
+            if let Ok(u) = url::Url::parse(&p.base_url)
+                && let (Some(h), Some(port)) = (u.host_str(), u.port_or_known_default())
+            {
+                let hp = format!("{h}:{port}");
+                if !hosts.contains(&hp) {
+                    hosts.push(hp);
+                }
+            }
+        }
+        hosts
+    }
+
+    /// Bring older configs up to date: if Gumshoe manages a Hermes instance
+    /// but no provider answers through Hermes yet, add one called "hermes"
+    /// and make it the default (AI answers go through Gumshoe's own Hermes).
+    /// Returns true if anything changed.
+    pub fn normalize(&mut self) -> bool {
+        if self.providers.iter().any(|p| p.kind == ProviderKind::Hermes) {
+            return false;
+        }
+        let Some(inst) = self.hermes.iter().find(|h| h.managed.is_some() && !h.ephemeral).map(|h| h.name.clone())
+        else {
+            return false;
+        };
+        // Pin the managed instances' model to the current default before the
+        // default becomes Hermes itself.
+        let current = self
+            .ai
+            .default_provider
+            .clone()
+            .filter(|n| self.provider(n).is_some_and(|p| p.kind == ProviderKind::Openai))
+            .or_else(|| self.providers.iter().find(|p| p.kind == ProviderKind::Openai).map(|p| p.name.clone()));
+        for h in &mut self.hermes {
+            if let Some(m) = h.managed.as_mut()
+                && m.provider.is_none()
+            {
+                m.provider = current.clone();
+            }
+        }
+        let name = if self.provider("hermes").is_some() { "gumshoe-hermes-ai" } else { "hermes" }.to_string();
+        self.providers.insert(
+            0,
+            ProviderConfig {
+                name: name.clone(),
+                base_url: String::new(),
+                model: String::new(),
+                api_key: None,
+                api_key_env: None,
+                local: true,
+                temperature: None,
+                kind: ProviderKind::Hermes,
+                use_egress: false,
+                hermes: Some(inst),
+            },
+        );
+        self.ai.default_provider = Some(name);
+        true
     }
 
     /// Absolute path for a data-dir-relative path.
@@ -752,18 +868,33 @@ impl Config {
             api_key_env: None,
             self_routed: false,
         }];
-        c.providers = vec![ProviderConfig {
-            name: "demo-llm".into(),
-            base_url: "http://localhost/v1".into(),
-            model: "demo".into(),
-            api_key: None,
-            api_key_env: None,
-            local: true,
-            temperature: None,
-            kind: ProviderKind::Mock,
-            use_egress: false,
-        }];
-        c.ai.default_provider = Some("demo-llm".into());
+        c.providers = vec![
+            ProviderConfig {
+                name: "hermes".into(),
+                base_url: String::new(),
+                model: String::new(),
+                api_key: None,
+                api_key_env: None,
+                local: true,
+                temperature: None,
+                kind: ProviderKind::Hermes,
+                use_egress: false,
+                hermes: Some("demo-hermes".into()),
+            },
+            ProviderConfig {
+                name: "demo-llm".into(),
+                base_url: "http://localhost/v1".into(),
+                model: "demo".into(),
+                api_key: None,
+                api_key_env: None,
+                local: true,
+                temperature: None,
+                kind: ProviderKind::Mock,
+                use_egress: false,
+                hermes: None,
+            },
+        ];
+        c.ai.default_provider = Some("hermes".into());
         c.hermes = vec![HermesConfig {
             name: "demo-hermes".into(),
             base_url: "http://localhost/v1".into(),
@@ -828,6 +959,7 @@ mod tests {
             temperature: None,
             kind: ProviderKind::Openai,
             use_egress: false,
+            hermes: None,
         });
         c.tunnels.push(TunnelConfig {
             name: "t".into(),
@@ -862,5 +994,76 @@ mod tests {
         let c = Config::demo(dir.path().to_path_buf());
         c.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), c);
+    }
+
+    #[test]
+    fn normalize_makes_hermes_the_default_ai() {
+        // A config from before Hermes answered Quick/Deep searches.
+        let mut cfg: Config = toml::from_str(
+            r#"
+            [[providers]]
+            name = "local-llama"
+            base_url = "http://h:8081/v1"
+            model = "m"
+            local = true
+            [ai]
+            default_provider = "local-llama"
+            [[hermes]]
+            name = "gumshoe-hermes"
+            base_url = "http://gumshoe-hermes:8642/v1"
+            managed = { seed_dir = "hermes-seed" }
+            [[hermes]]
+            name = "gumshoe-hermes-incognito"
+            base_url = "http://gumshoe-hermes-incognito:8642/v1"
+            ephemeral = true
+            managed = { seed_dir = "hermes-seed-incognito" }
+            "#,
+        )
+        .unwrap();
+        assert!(cfg.normalize());
+        cfg.validate().unwrap();
+        let p = cfg.provider(cfg.ai.default_provider.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            (p.name.as_str(), p.kind, p.hermes.as_deref()),
+            ("hermes", ProviderKind::Hermes, Some("gumshoe-hermes"))
+        );
+        // Hermes keeps using the model that used to be the default.
+        assert!(cfg.hermes.iter().all(|h| h.managed.as_ref().unwrap().provider.as_deref() == Some("local-llama")));
+        assert!(cfg.provider_is_local(p));
+        // Idempotent.
+        assert!(!cfg.normalize());
+    }
+
+    #[test]
+    fn hermes_providers_are_validated() {
+        let mut cfg = Config::demo("/tmp".into());
+        cfg.validate().unwrap();
+        cfg.providers[0].hermes = Some("nope".into());
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn local_model_endpoints_bypass_the_gateway_route() {
+        let mut cfg = Config::demo("/tmp".into());
+        cfg.gateway.direct_hosts = vec!["llama:8081".into()];
+        cfg.providers.push(ProviderConfig {
+            name: "second".into(),
+            base_url: "http://host.containers.internal:8082/v1".into(),
+            model: "m".into(),
+            api_key: None,
+            api_key_env: None,
+            local: true,
+            temperature: None,
+            kind: ProviderKind::Openai,
+            use_egress: false,
+            hermes: None,
+        });
+        let mut cloud = cfg.providers.last().unwrap().clone();
+        cloud.name = "cloud".into();
+        cloud.base_url = "https://openrouter.ai/api/v1".into();
+        cloud.local = false;
+        cfg.providers.push(cloud);
+        // Cloud endpoints still go through the incognito route.
+        assert_eq!(cfg.gateway_direct_hosts(), vec!["llama:8081", "host.containers.internal:8082"]);
     }
 }

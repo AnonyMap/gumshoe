@@ -168,6 +168,24 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .incognito-switch input:checked + .lamp { background: var(--accent); box-shadow: 0 0 10px 2px color-mix(in srgb, var(--accent) 60%, transparent); }
 .incognito-switch:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 
+/* AI status pill: is Hermes answering? A lamp like the incognito switch,
+   but it reports rather than toggles. Click opens Settings → Status. */
+.ai-pill {
+  display: inline-flex; align-items: center; gap: 0.45rem;
+  padding: 0.35rem 0.7rem; border-radius: 999px; border: 1px solid var(--rule);
+  background: transparent; color: var(--muted); font: inherit; font-size: var(--s-1); cursor: pointer;
+  white-space: nowrap;
+}
+.ai-pill:hover { color: var(--ink); }
+.ai-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ai-pill .dot { width: 0.6rem; height: 0.6rem; border-radius: 50%; background: var(--rule); }
+.ai-pill[data-state="ready"] .dot { background: var(--ok); }
+.ai-pill[data-state="busy"] .dot { background: var(--warn-ink); animation: pulse 1.4s ease-in-out infinite; }
+.ai-pill[data-state="down"] { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, var(--rule)); }
+.ai-pill[data-state="down"] .dot { background: var(--danger); }
+@keyframes pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .ai-pill .dot { animation: none !important; } }
+
 /* ── Controls row ────────────────────────────────────────────────────── */
 
 .controls {
@@ -432,3 +450,32 @@ input.filter { flex: 1; min-width: 12rem; padding: 0.4rem 0.6rem; border: 1px so
   position: fixed; inset: 0; z-index: 9;
   background: rgba(10, 12, 24, 0.35);
 }
+
+/* ── Settings: Simple / Advanced ─────────────────────────────────────── */
+
+.settings-level { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 0.75rem; }
+.settings-level p { margin: 0; color: var(--muted); font-size: var(--s-1); }
+.segmented { display: inline-flex; border: 1px solid var(--rule); border-radius: var(--radius); overflow: hidden; flex: none; }
+.segmented button { border: 0; background: none; padding: 0.3rem 0.8rem; cursor: pointer; color: var(--ink); font: inherit; font-size: var(--s-1); }
+.segmented button + button { border-left: 1px solid var(--rule); }
+.segmented button[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+
+/* A choice between answerers: radio cards. */
+.choices { display: grid; gap: 0.5rem; margin: 0.5rem 0 1rem; }
+.choice { display: grid; grid-template-columns: auto 1fr; gap: 0.15rem 0.6rem; padding: 0.6rem 0.75rem;
+  border: 1px solid var(--rule); border-radius: var(--radius); cursor: pointer; }
+.choice:has(input:checked) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.choice input { grid-row: span 2; margin-top: 0.2rem; }
+.choice b { font-weight: 600; }
+.choice small { color: var(--muted); grid-column: 2; }
+
+/* Hermes health, one row per instance, plus the full check results. */
+.health { list-style: none; padding: 0; margin: 0.5rem 0 1rem; }
+.health li { display: grid; grid-template-columns: 5.5rem 1fr; gap: 0.1rem 0.75rem; padding: 0.55rem 0; border-top: 1px solid var(--rule); }
+.health li:first-child { border-top: 0; }
+.health .state { font-weight: 600; font-size: var(--s-1); }
+.health .state.pass, .health .state.ready { color: var(--ok); }
+.health .state.warn, .health .state.busy { color: var(--warn-ink); }
+.health .state.fail, .health .state.down { color: var(--danger); }
+.health .what { font-weight: 600; }
+.health .why { grid-column: 2; color: var(--muted); font-size: var(--s-1); overflow-wrap: anywhere; }

@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
-use gumshoe::config::Config;
+use gumshoe::config::{Config, ProviderKind};
 use gumshoe::state::AppState;
 use gumshoe::{auth, egress, web};
 
@@ -205,10 +205,11 @@ fn init_config(
     default_mode: Option<String>,
 ) -> anyhow::Result<()> {
     if model_url.is_some() || model.is_some() {
-        if cfg.providers.is_empty() {
-            anyhow::bail!("config has no [[providers]] entry to update");
-        }
-        let p = &mut cfg.providers[0];
+        // The model endpoint to update is the first OpenAI-compatible one
+        // (the "hermes" provider above it has no URL of its own).
+        let p = cfg.providers.iter_mut().find(|p| p.kind == ProviderKind::Openai).ok_or_else(|| {
+            anyhow::anyhow!("config has no model endpoint ([[providers]] with kind openai) to update")
+        })?;
         if let Some(u) = model_url {
             let parsed = url::Url::parse(&u).map_err(|e| anyhow::anyhow!("--model-url: {e}"))?;
             p.base_url = u.trim_end_matches('/').to_string();
@@ -225,8 +226,18 @@ fn init_config(
             p.api_key = None;
         }
         p.local = model_local;
-        cfg.ai.default_provider = Some(p.name.clone());
         let name = p.name.clone();
+        // Hermes stays the AI if there is one; it uses this endpoint.
+        cfg.normalize();
+        if !cfg
+            .ai
+            .default_provider
+            .as_deref()
+            .and_then(|n| cfg.provider(n))
+            .is_some_and(|d| d.kind == ProviderKind::Hermes)
+        {
+            cfg.ai.default_provider = Some(name.clone());
+        }
         for h in &mut cfg.hermes {
             if let Some(m) = h.managed.as_mut() {
                 m.provider = Some(name.clone());

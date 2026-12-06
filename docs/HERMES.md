@@ -1,6 +1,8 @@
 # Hermes Agent and Gumshoe
 
-Agent mode hands your question to a [Hermes Agent](https://hermes-agent.nousresearch.com/docs). Gumshoe installs **its own Hermes**, in its own container, already configured. You don't need to run `hermes setup`, and it doesn't touch any other Hermes on the machine.
+Gumshoe's AI is a [Hermes Agent](https://hermes-agent.nousresearch.com/docs) that Gumshoe installs for itself, in its own container, already configured. It writes Quick answers and Deep dives from the search results, and in Agent mode it researches on its own, calling Gumshoe's search as a tool. You don't need to run `hermes setup`, and it doesn't touch any other Hermes on the machine.
+
+Hermes in turn uses a model endpoint you choose (your llama.cpp server by default). You can also point Quick and Deep answers straight at a model, skipping Hermes: Settings → AI → "Who writes answers".
 
 ```
 browser ─► Gumshoe ──POST /v1/chat/completions──► gumshoe-hermes (Hermes API server, :8642)
@@ -14,8 +16,8 @@ browser ─► Gumshoe ──POST /v1/chat/completions──► gumshoe-hermes (
 
 | Container | Used for | Home | Network |
 |---|---|---|---|
-| `gumshoe-hermes` | Agent mode | named volume `gumshoe-hermes-home` | `gumshoe` (can reach your model and the internet) |
-| `gumshoe-hermes-incognito` | Agent mode in incognito | RAM (tmpfs); gone on restart | `gumshoe-private`, internal only: its only way out is Gumshoe's gateway |
+| `gumshoe-hermes` | AI answers and Agent mode | named volume `gumshoe-hermes-home` | `gumshoe` (can reach your model and the internet) |
+| `gumshoe-hermes-incognito` | the same, in incognito | RAM (tmpfs); gone on restart | `gumshoe-private`, internal only: its only way out is Gumshoe's gateway |
 
 **Isolation from other Hermes instances on the machine.** Both containers:
 - publish **no ports** on the host, so they can't clash with a Hermes you already run on 8642;
@@ -24,11 +26,12 @@ browser ─► Gumshoe ──POST /v1/chat/completions──► gumshoe-hermes (
 
 ### How they are configured
 
-Gumshoe writes each instance's Hermes `config.yaml` to `deploy/data/hermes-seed/` (and `hermes-seed-incognito/`). Each container copies that file in every time it starts. The generated config sets up:
+Gumshoe writes each instance's Hermes `config.yaml` to `deploy/data/hermes-seed/` (and `hermes-seed-incognito/`), next to a small `run.sh` that the container runs. `run.sh` copies the config in, starts the gateway, and restarts Hermes by itself whenever Gumshoe writes a different config (a new model or key in Settings), so you never restart the containers by hand. The generated config sets up:
 
 | Setting | Why |
 |---|---|
-| `model.provider: custom`, `base_url`, `default` | The model is your Gumshoe model provider (Settings → Models, or `managed.provider` in `gumshoe.toml`). |
+| `model.provider: custom`, `base_url`, `default` | The model Hermes uses: Settings → AI → "Model Hermes uses" (`managed.provider` in `gumshoe.toml`). |
+| `gateway.platforms.api_server.model_routes` + `direct_model_requests` | One route per model endpoint in Gumshoe. Gumshoe asks for the selected one by name with every request, so switching models works from the next search, even before Hermes has restarted with the new default. |
 | `agent.disabled_toolsets` (web, browser, terminal, file, code, delegation, …) | The agent can only search through Gumshoe, using your engines and your tunnel. It cannot touch its container. |
 | `tools.tool_search.enabled: "off"` | Without this, Hermes hides MCP tools behind a "tool search" step that many models never use. |
 | memory, user profile and background review off | Searches are not remembered. |
@@ -36,15 +39,13 @@ Gumshoe writes each instance's Hermes `config.yaml` to `deploy/data/hermes-seed/
 
 This setup was tested against a real Hermes Agent gateway (2026.9 build): the model sees exactly `mcp__gumshoe__web_search` and `mcp__gumshoe__fetch_page`, calls them, and the answer streams back to Gumshoe along with the tool steps.
 
-**Changing the model:** change it in Settings → Models (or rerun `./install.sh --model-url ... --model ...`), then restart the Hermes containers:
-
-```sh
-podman restart gumshoe-hermes gumshoe-hermes-incognito
-```
+**Changing the model:** Settings → AI → "Model Hermes uses". Add another endpoint (llama.cpp on another port, OpenRouter with an API key, …) under Settings → Advanced → Models first. The status light next to the Incognito switch shows "Hermes updating" while Hermes reloads, then "Hermes ready". From the command line, `./install.sh --model-url ... --model ...` does the same.
 
 **SOUL.md:** the persona and research rules (Settings → SOUL.md) are sent with every request, so edits take effect on the next search with no restart. The SOUL.md file inside the container is a short stub that defers to them.
 
 ### Checking it
+
+The pill next to the Incognito switch shows whether the Hermes that answers right now (the throwaway one while incognito) is up, accepts Gumshoe's key and has loaded the selected model. Every answer also says which Hermes and model wrote it. Click the pill, then **Run full check**, or on the server:
 
 ```sh
 podman exec gumshoe gumshoe doctor
@@ -102,7 +103,7 @@ Put `GUMSHOE_MCP_TOKEN` from `deploy/.env` in that Hermes's `.env`, then run `/r
 
 ### Use another Hermes for Gumshoe's Agent mode
 
-You can also point Agent mode at a Hermes you already run, as an extra instance in Settings → Hermes or `gumshoe.toml`:
+You can also point Agent mode at a Hermes you already run, as an extra instance in Settings → Advanced → Hermes or `gumshoe.toml`:
 
 ```toml
 [[hermes]]

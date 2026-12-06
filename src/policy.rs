@@ -94,11 +94,13 @@ pub fn plan(cfg: &Config, req: &AnswerRequest) -> Result<Plan, String> {
         let name = nonempty(&req.provider).or_else(|| nonempty(&cfg.ai.default_provider));
         let p = match name {
             Some(n) => cfg.provider(&n).cloned().ok_or_else(|| format!("Unknown model provider \"{n}\"."))?,
-            None => {
-                cfg.providers.first().cloned().ok_or("No model provider configured. Add one in Settings → Models.")?
-            }
+            None => cfg
+                .providers
+                .first()
+                .cloned()
+                .ok_or("No model provider configured. Add one in Settings → Advanced → Models.")?,
         };
-        if req.incognito && cfg.incognito.require_local_models && !p.local {
+        if req.incognito && cfg.incognito.require_local_models && !cfg.provider_is_local(&p) {
             return Err(format!(
                 "Incognito only allows local models (incognito.require_local_models); \"{}\" is not marked local.",
                 p.name
@@ -115,46 +117,11 @@ pub fn plan(cfg: &Config, req: &AnswerRequest) -> Result<Plan, String> {
         None
     };
 
-    // ── Hermes instance (Agent) ──────────────────────────────────────────
-    let instance = if req.mode == Mode::Agent {
-        if req.incognito && cfg.incognito.agent_policy == AgentPolicy::Disabled {
-            return Err("Agent mode is disabled in incognito (incognito.agent_policy = \"disabled\").".into()); // R4
-        }
-        let inst = match nonempty(&req.instance) {
-            Some(n) => cfg.hermes_instance(&n).cloned().ok_or_else(|| format!("Unknown Hermes instance \"{n}\"."))?,
-            None if req.incognito => cfg
-                .hermes
-                .iter()
-                .find(|h| h.ephemeral)
-                .or_else(|| default_instance(cfg))
-                .cloned()
-                .ok_or("No Hermes instance configured. Add one in Settings → Hermes.")?,
-            None => {
-                default_instance(cfg).cloned().ok_or("No Hermes instance configured. Add one in Settings → Hermes.")?
-            }
-        };
-        if req.incognito && !inst.ephemeral {
-            match cfg.incognito.agent_policy {
-                AgentPolicy::EphemeralOnly => {
-                    return Err(format!(
-                        "\"{}\" is not an ephemeral Hermes; incognito agent searches need one (see docs/HERMES.md → Incognito instance).",
-                        inst.name
-                    )); // R4
-                }
-                AgentPolicy::Any => notices.push(format!(
-                    "\"{}\" is a regular Hermes instance: it may keep this conversation in its own session store or memory.",
-                    inst.name
-                )), // R5
-                AgentPolicy::Disabled => unreachable!("handled above"),
-            }
-        }
-        if req.incognito && inst.kind == HermesKind::Hermes && !(inst.ephemeral && cfg.gateway.enabled) {
-            notices.push(
-                "The agent's own web traffic is not routed through Gumshoe's gateway, so it does not use your tunnel."
-                    .into(),
-            ); // R5
-        }
-        Some(inst)
+    // ── Hermes instance (Agent, or Quick/Deep answered by Hermes) ────────
+    let hermes_provider = provider.as_ref().filter(|p| p.kind == ProviderKind::Hermes);
+    let instance = if req.mode == Mode::Agent || hermes_provider.is_some() {
+        let preferred = hermes_provider.and_then(|p| p.hermes.clone());
+        Some(pick_instance(cfg, req, preferred.as_deref(), &mut notices)?)
     } else {
         None
     };
@@ -169,6 +136,68 @@ pub fn plan(cfg: &Config, req: &AnswerRequest) -> Result<Plan, String> {
         notices,
         record: !req.incognito && cfg.history.enabled, // R1
     })
+}
+
+/// Choose the Hermes instance for a request and apply the incognito agent
+/// rules (R4, R5). `preferred` is the instance named by a Hermes provider.
+fn pick_instance(
+    cfg: &Config,
+    req: &AnswerRequest,
+    preferred: Option<&str>,
+    notices: &mut Vec<String>,
+) -> Result<HermesConfig, String> {
+    let nonempty = |s: &Option<String>| s.as_ref().filter(|v| !v.is_empty()).cloned();
+    if req.incognito && cfg.incognito.agent_policy == AgentPolicy::Disabled {
+        return Err(if req.mode == Mode::Agent {
+            "Agent mode is disabled in incognito (incognito.agent_policy = \"disabled\").".into()
+        } else {
+            "Hermes is disabled in incognito (incognito.agent_policy = \"disabled\"); pick a model endpoint as the AI in Settings.".into()
+        }); // R4
+    }
+    let missing = "No Hermes instance configured. Add one in Settings → Advanced → Hermes.";
+    let named = |n: &str| cfg.hermes_instance(n).cloned().ok_or_else(|| format!("Unknown Hermes instance \"{n}\"."));
+    let inst = match nonempty(&req.instance) {
+        Some(n) => named(&n)?,
+        // Incognito: the throwaway instance, whatever the normal choice is.
+        None if req.incognito => cfg
+            .hermes
+            .iter()
+            .find(|h| h.ephemeral)
+            .or_else(|| preferred.and_then(|n| cfg.hermes_instance(n)))
+            .or_else(|| default_instance(cfg))
+            .cloned()
+            .ok_or(missing)?,
+        None => match preferred {
+            Some(n) => named(n)?,
+            None => default_instance(cfg).cloned().ok_or(missing)?,
+        },
+    };
+    if req.incognito && !inst.ephemeral {
+        match cfg.incognito.agent_policy {
+            AgentPolicy::EphemeralOnly => {
+                return Err(format!(
+                    "\"{}\" is not an ephemeral Hermes; incognito agent searches need one (see docs/HERMES.md → Incognito instance).",
+                    inst.name
+                )); // R4
+            }
+            AgentPolicy::Any => notices.push(format!(
+                "\"{}\" is a regular Hermes instance: it may keep this conversation in its own session store or memory.",
+                inst.name
+            )), // R5
+            AgentPolicy::Disabled => unreachable!("handled above"),
+        }
+    }
+    if req.incognito
+        && req.mode == Mode::Agent
+        && inst.kind == HermesKind::Hermes
+        && !(inst.ephemeral && cfg.gateway.enabled)
+    {
+        notices.push(
+            "The agent's own web traffic is not routed through Gumshoe's gateway, so it does not use your tunnel."
+                .into(),
+        ); // R5
+    }
+    Ok(inst)
 }
 
 fn default_instance(cfg: &Config) -> Option<&HermesConfig> {
@@ -196,6 +225,7 @@ mod tests {
             temperature: None,
             kind: ProviderKind::Openai,
             use_egress: false,
+            hermes: None,
         }
     }
 
@@ -323,5 +353,61 @@ mod tests {
         assert!(plan(&cfg(), &r).is_err());
         r.query = "x".repeat(MAX_QUERY_CHARS + 1);
         assert!(plan(&cfg(), &r).is_err());
+    }
+
+    fn hermes_ai_cfg() -> Config {
+        let mut c = cfg();
+        let mut hp = provider("hermes", false);
+        hp.kind = ProviderKind::Hermes;
+        hp.hermes = Some("shared".into());
+        c.providers.insert(0, hp);
+        c.ai.default_provider = Some("hermes".into());
+        for h in &mut c.hermes {
+            h.managed = Some(crate::config::ManagedHermes {
+                seed_dir: format!("seed-{}", h.name).into(),
+                provider: Some("local".into()),
+                mcp_url: crate::config::default_mcp_url(),
+                context_length: None,
+            });
+        }
+        c
+    }
+
+    #[test]
+    fn hermes_provider_answers_quick_and_deep() {
+        let c = hermes_ai_cfg();
+        for mode in [Mode::Quick, Mode::Deep] {
+            let p = plan(&c, &req(mode, false)).unwrap();
+            assert_eq!(p.provider.unwrap().kind, ProviderKind::Hermes);
+            assert_eq!(p.instance.unwrap().name, "shared");
+            // Incognito: the throwaway instance (which the gateway lease and
+            // the wipe in ai::run key on), never the persistent one.
+            let p = plan(&c, &req(mode, true)).unwrap();
+            assert_eq!(p.instance.unwrap().name, "throwaway");
+            assert!(p.notices.is_empty(), "{:?}", p.notices);
+        }
+        // Results mode needs no AI at all.
+        assert!(plan(&c, &req(Mode::Results, false)).unwrap().instance.is_none());
+    }
+
+    #[test]
+    fn hermes_provider_follows_incognito_rules() {
+        let mut c = hermes_ai_cfg();
+        // R3 looks at the model Hermes uses: "local" is local.
+        c.incognito.require_local_models = true;
+        assert!(plan(&c, &req(Mode::Quick, true)).is_ok());
+        for h in &mut c.hermes {
+            h.managed.as_mut().unwrap().provider = Some("cloud".into());
+        }
+        assert!(plan(&c, &req(Mode::Quick, true)).is_err());
+        // R4: Hermes disabled in incognito.
+        let mut c = hermes_ai_cfg();
+        c.incognito.agent_policy = AgentPolicy::Disabled;
+        assert!(plan(&c, &req(Mode::Quick, true)).unwrap_err().contains("model endpoint"));
+        assert!(plan(&c, &req(Mode::Quick, false)).is_ok());
+        // R4: no ephemeral instance and ephemeral_only → refuse.
+        let mut c = hermes_ai_cfg();
+        c.hermes.retain(|h| !h.ephemeral);
+        assert!(plan(&c, &req(Mode::Quick, true)).is_err());
     }
 }

@@ -79,7 +79,6 @@ See `deploy/quadlet/README.md` for Quadlet units.
 
 ```sh
 git pull && ./install.sh
-podman restart gumshoe-hermes gumshoe-hermes-incognito
 ```
 
 ## Backups

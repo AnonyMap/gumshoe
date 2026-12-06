@@ -73,7 +73,7 @@ Every line should be `PASS` (a `WARN` for "no login" is expected with `--no-pass
 - `model …` means Gumshoe can reach the model.
 - `hermes gumshoe-hermes API` means the bundled Hermes is up and accepts Gumshoe's key.
 - `hermes gumshoe-hermes agent` means the agent called Gumshoe's `web_search` through MCP: Agent mode works end to end.
-- `engine duckduckgo` means web search works from this server. DuckDuckGo sometimes shows bot checks to servers; if it fails, rerun with `--searxng` and enable SearXNG in Settings → Engines.
+- `engine duckduckgo` means web search works from this server. DuckDuckGo sometimes shows bot checks to servers; if it fails, rerun with `--searxng` and enable SearXNG in Settings → Search (or Advanced → Engines).
 
 Then open `http://127.0.0.1:8080` (or tunnel to it: `ssh -L 8080:127.0.0.1:8080 server`), log in, and run one search in each mode.
 
@@ -98,14 +98,14 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST https://search.example.com/mcp 
 Tell them:
 - the URL;
 - the doctor result, PASS/FAIL per line;
-- that Settings has the model, engines, tunnels (WireGuard upload), SOUL.md and default mode;
+- that answers come from Gumshoe's own Hermes, and the light next to the Incognito switch shows whether it is ready (click it for details and a full check);
+- that Settings → AI picks the model Hermes uses, and Settings → Advanced holds API keys, extra model endpoints and engines;
 - that their own Hermes can search through Gumshoe with the MCP snippet in `docs/HERMES.md` (→ "Connecting your other Hermes to Gumshoe"). The token is `GUMSHOE_MCP_TOKEN` in `deploy/.env`; don't paste it in chat, put it straight into that Hermes's `.env`.
 
 ## Updating
 
 ```sh
-cd gumshoe && git pull && ./install.sh
-podman restart gumshoe-hermes gumshoe-hermes-incognito   # pick up any new Hermes config
+cd gumshoe && git pull && ./install.sh   # recreates containers whose definition changed; Hermes reloads its config by itself
 ```
 
 ## If something fails

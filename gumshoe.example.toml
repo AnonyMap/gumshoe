@@ -69,13 +69,24 @@ kind = "brave"           # https://brave.com/search/api/
 enabled = false
 api_key_env = "BRAVE_API_KEY"
 
-# ── LLM providers (Quick answer / Deep dive) ────────────────────────────────
-# Any OpenAI-compatible /v1/chat/completions endpoint.
+# ── AI providers ────────────────────────────────────────────────────────────
+# Who writes Quick answers and Deep dives. By default that is Gumshoe's own
+# Hermes ("hermes" below), which in turn uses one of the model endpoints listed
+# after it. Settings → General changes both without editing this file.
+
+[[providers]]
+name = "hermes"
+kind = "hermes"
+hermes = "gumshoe-hermes"   # incognito searches use the throwaway instance
+
+# Model endpoints (any OpenAI-compatible /v1/chat/completions server).
+# Hermes uses one of these (managed.provider below); you can also pick one
+# directly as the AI provider in Settings → Advanced.
 
 [[providers]]
 name = "local-llama"
-# llama.cpp's llama-server on the host. From a Podman container the host is
-# host.containers.internal; from Docker use host.docker.internal.
+# llama.cpp's llama-server on the host. From a container the host is
+# host.containers.internal. Start llama-server with --jinja for tool calling.
 base_url = "http://host.containers.internal:8081/v1"
 model = "local-model"
 local = true             # allowed when incognito.require_local_models = true
@@ -89,7 +100,7 @@ local = false
 use_egress = false       # true = send LLM traffic through the search route too
 
 [ai]
-default_provider = "local-llama"
+default_provider = "hermes"
 quick_max_sources = 8
 deep_max_sources = 5
 page_char_limit = 6000
@@ -98,16 +109,17 @@ request_timeout_secs = 180
 
 # ── Hermes Agent instances (Agent mode) ─────────────────────────────────────
 # The two Hermes containers in deploy/compose.yaml are "managed": Gumshoe
-# writes their Hermes config.yaml (model = the provider below, only Gumshoe's
-# search tools, no memory) into data/<seed_dir>/, and each container copies it
-# in when it starts. Restart a Hermes container after changing its model.
+# writes their Hermes config.yaml (only Gumshoe's search tools, no memory, and
+# a route to every model endpoint above) into data/<seed_dir>/, and each
+# container copies it in when it starts. `managed.provider` picks the model
+# Hermes uses; changing it in Settings takes effect on the next search.
 
 [[hermes]]
 name = "gumshoe-hermes"
 base_url = "http://gumshoe-hermes:8642/v1"
 api_key_env = "HERMES_API_KEY"
 soul_mode = "system"               # SOUL.md from Settings goes with every request
-managed = { seed_dir = "hermes-seed" }
+managed = { seed_dir = "hermes-seed", provider = "local-llama" }
 # managed = { seed_dir = "hermes-seed", provider = "local-llama", context_length = 32768 }
 
 [[hermes]]
@@ -118,7 +130,7 @@ base_url = "http://gumshoe-hermes-incognito:8642/v1"
 api_key_env = "HERMES_INCOGNITO_API_KEY"
 ephemeral = true
 soul_mode = "system"
-managed = { seed_dir = "hermes-seed-incognito" }
+managed = { seed_dir = "hermes-seed-incognito", provider = "local-llama" }
 # Optional wipe-after-use (needs the Podman/Docker socket mounted; see docs):
 # restart = { socket = "/run/podman/podman.sock", container = "gumshoe-hermes-incognito" }
 

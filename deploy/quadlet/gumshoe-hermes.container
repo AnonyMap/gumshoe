@@ -6,7 +6,7 @@ After=gumshoe.service
 Image=docker.io/nousresearch/hermes-agent:latest
 ContainerName=gumshoe-hermes
 # Copy Gumshoe's generated config in, then start the API gateway.
-Exec=sh -c "cp /seed/config.yaml /opt/data/config.yaml && cp /seed/SOUL.md /opt/data/SOUL.md && exec hermes gateway run"
+Exec=sh /seed/run.sh
 Environment=API_SERVER_HOST=0.0.0.0
 # hermes.env holds API_SERVER_KEY and GUMSHOE_MCP_TOKEN (see README.md here).
 EnvironmentFile=%h/gumshoe/deploy/hermes.env
