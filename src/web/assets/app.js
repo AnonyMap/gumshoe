@@ -182,6 +182,10 @@ function setIncognito(on) {
     describeNightRoute();
   }
   renderPill(); // incognito answers come from the throwaway Hermes
+  if (m) {
+    applyRole();
+    if (on && currentMode() === 'research') selectMode('deep');
+  }
   history.replaceState(null, '', on ? `${BASE}/incognito` : `${BASE}/`);
   goHome();
   document.title = on ? 'Gumshoe (incognito)' : 'Gumshoe';
@@ -201,7 +205,8 @@ const MODE_HINTS = {
   results: 'Results: links from all your search engines, merged.',
   quick: 'Quick answer: a short answer from the top results, with numbered citations.',
   deep: 'Deep dive: reads the top pages one by one, then writes a detailed answer.',
-  agent: 'Agent: for open-ended questions. Hermes plans its own searches, reads pages and keeps going until it can answer; you see each step. Slowest.',
+  agent: 'Agent: for open-ended questions. Hermes plans its own searches, reads pages and keeps going until it can answer; you see each step. Slow.',
+  research: 'Research: a full report from Local Deep Research. Several rounds of searching and reading; takes a few minutes. Not available in incognito.',
 };
 
 /** Back to the big centred search box with nothing on screen. */
@@ -463,7 +468,8 @@ function handleEvent(ev) {
     }
     case 'step':
       $('steps-box').hidden = false;
-      $('steps').append(el('li', {}, el('span', { class: 'tool', text: ev.tool.replace(/^mcp__/, '').replace(/__/g, ' / ') }),
+      $('steps-title').textContent = ev.tool === 'research' ? 'Research progress' : 'Agent steps';
+      $('steps').append(el('li', {}, ev.tool === 'research' ? null : el('span', { class: 'tool', text: ev.tool.replace(/^mcp__/, '').replace(/__/g, ' / ') }),
         el('span', { class: 'detail', text: ev.detail })));
       break;
     case 'reasoning': {
@@ -709,6 +715,17 @@ const SCHEMAS = {
     ['request_timeout_secs', 'Model timeout (s)', 'number'],
     ['fan_out_queries', 'Fan-out: extra searches', 'number'],
   ],
+  research: [
+    ['depth', 'Report length', 'select', ['quick', 'detailed']],
+    ['read_pages', 'Research reads pages itself', 'bool'],
+    ['timeout_secs', 'Give up after (s)', 'number'],
+  ],
+  research_advanced: [
+    ['enabled', 'Research mode on', 'bool'], ['base_url', 'Local Deep Research URL', 'text'],
+    ['username', 'Gumshoe\'s LDR account', 'text'], ['password', 'Its password', 'secret'],
+    ['password_env', 'Password env var', 'opt'], ['search_token', 'Search token', 'secret'],
+    ['search_token_env', 'Search token env var', 'opt'],
+  ],
   incognito: [
     ['require_tunnel', 'Refuse incognito without a tunnel', 'bool'],
     ['require_local_models', 'Only local models in incognito', 'bool'],
@@ -890,6 +907,21 @@ function fanOutField() {
     el('p', { class: 'form-help', text: 'Before searching, the AI splits your question into a few extra searches (other terms, sub-questions, recent news); all of them run at once and the results are merged. Better coverage for a few extra seconds. Quick answer is off by default to keep it quick.' }));
 }
 
+/** Research mode (Local Deep Research). */
+function researchSettings() {
+  const r = S.settings.research;
+  const adv = S.settingsLevel === 'advanced';
+  if (!r.enabled && !adv) {
+    return el('div', {}, el('h3', { text: 'Research' }),
+      el('p', { class: 'form-help', text: 'Research mode writes full reports with Local Deep Research. It isn\'t installed: run ./install.sh --research on the server.' }));
+  }
+  return el('div', {},
+    el('h3', { text: 'Research' }),
+    objectForm(r, SCHEMAS.research),
+    adv ? objectForm(r, SCHEMAS.research_advanced) : null,
+    el('p', { class: 'form-help', text: 'Local Deep Research searches through Gumshoe (your engines and route) and uses the same model as Hermes. With "reads pages itself" on, it opens the pages it reads from this server, not through your VPN; off, it works from search snippets only. Reports are kept by Local Deep Research, so Research is never available in incognito.' }));
+}
+
 function defaultModeField() {
   const sel = el('select', { onchange: (e) => (S.settings.ui.default_mode = e.target.value) },
     ...Object.keys(MODE_HINTS).map((m) => el('option', { value: m, text: MODE_HINTS[m].split(':')[0] })));
@@ -950,7 +982,7 @@ function accessSettings() {
 /* Tabs: [name, render, levels]. Simple shows the everyday choices; Advanced
    adds every field, API keys, and the raw configuration. */
 const TABS = [
-  ['AI', () => el('div', {}, aiChoices(), fanOutField(), defaultModeField(),
+  ['AI', () => el('div', {}, aiChoices(), fanOutField(), researchSettings(), defaultModeField(),
     S.settingsLevel === 'advanced' ? el('div', {}, el('h3', { text: 'Answer tuning' }), objectForm(S.settings.ai, SCHEMAS.ai)) : null,
     saveButton()), ['simple', 'advanced']],
   ['Search', () => el('div', {},
@@ -1233,7 +1265,8 @@ function applyRole() {
   $('sign-out').action = `${BASE}/logout`;
   // A full sign-out only exists with protect = "everything".
   $('sign-out').hidden = !(S.meta.protect === 'everything' && S.meta.auth_mode === 'password' && !S.meta.demo);
-  const allowed = S.meta.allowed_modes || [];
+  // Research needs Local Deep Research, and is never incognito (policy R6).
+  const allowed = (S.meta.allowed_modes || []).filter((m) => m !== 'research' || (S.meta.research_enabled && !S.incognito));
   document.querySelectorAll('input[name="mode"]').forEach((r) => {
     r.disabled = !allowed.includes(r.value);
     r.closest('label').hidden = r.disabled;

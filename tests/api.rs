@@ -699,3 +699,137 @@ async fn deep_dive_fans_out_into_extra_searches() {
     let (_, _, body) = send(&app, post_json("/api/answer", json!({"query": "e-ink tablets", "mode": "quick"}))).await;
     assert!(!events(&body).iter().any(|e| e["type"] == "queries"));
 }
+
+/// Research mode drives Local Deep Research's web API: login (form + CSRF +
+/// session cookie), settings, start, poll, report. Emulated with wiremock.
+#[tokio::test]
+async fn research_mode_runs_local_deep_research() {
+    use wiremock::matchers::{body_partial_json, header, method, path, path_regex};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let ldr = MockServer::start().await;
+    let form = r#"<form><input type="hidden" name="csrf_token" value="form-csrf"/></form>"#;
+    Mock::given(method("GET"))
+        .and(path("/auth/login"))
+        .respond_with(
+            ResponseTemplate::new(200).insert_header("set-cookie", "session=pre; Path=/").set_body_string(form),
+        )
+        .mount(&ldr)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/auth/login"))
+        .and(header("cookie", "session=pre"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", "/")
+                .insert_header("set-cookie", "session=authed; HttpOnly"),
+        )
+        .mount(&ldr)
+        .await;
+    let authed = || header("cookie", "session=authed");
+    Mock::given(method("GET"))
+        .and(path("/auth/csrf-token"))
+        .and(authed())
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"csrf_token": "api-csrf"})))
+        .mount(&ldr)
+        .await;
+    // One setting pinned by LDR's environment: fine.
+    Mock::given(method("PUT"))
+        .and(path("/settings/api/llm.openai_endpoint.url"))
+        .respond_with(
+            ResponseTemplate::new(403)
+                .set_body_string(r#"{"error":"Setting llm.openai_endpoint.url is environment-locked"}"#),
+        )
+        .mount(&ldr)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path_regex("^/settings/api/"))
+        .and(header("x-csrf-token", "api-csrf"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
+        .mount(&ldr)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/start_research"))
+        .and(authed())
+        .and(body_partial_json(json!({"mode": "quick", "model": "qwen", "custom_endpoint": "http://model.invalid/v1", "search_engine": "searxng"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status": "success", "research_id": "r1"})))
+        .mount(&ldr)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/research/r1/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status": "in_progress", "progress": 40})))
+        .up_to_n_times(1)
+        .mount(&ldr)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/research/r1/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status": "completed", "progress": 100})))
+        .mount(&ldr)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/research/r1/logs"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"message": "Searching for sub-question 1"}])))
+        .mount(&ldr)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/report/r1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "content": "# Report\n\nWireGuard uses Curve25519 [1].",
+            "sources": [{"title": "WireGuard paper", "url": "https://www.wireguard.com/papers/wireguard.pdf"}]
+        })))
+        .mount(&ldr)
+        .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = demo_config(dir.path());
+    cfg.providers.push(gumshoe::config::ProviderConfig {
+        name: "local".into(),
+        base_url: "http://model.invalid/v1".into(),
+        model: "qwen".into(),
+        api_key: None,
+        api_key_env: None,
+        local: true,
+        temperature: None,
+        kind: gumshoe::config::ProviderKind::Openai,
+        use_egress: false,
+        hermes: None,
+    });
+    cfg.ai.default_provider = Some("local".into());
+    cfg.research.base_url = ldr.uri();
+    cfg.research.password = Some("a-long-generated-password".into());
+    let (app, _) = app(cfg);
+
+    let (status, _, body) =
+        send(&app, post_json("/api/answer", json!({"query": "how does wireguard work", "mode": "research"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let evs = events(&body);
+    assert!(
+        evs.iter().any(|e| e["type"] == "backend" && e["label"] == "Local Deep Research using local (qwen)"),
+        "{body}"
+    );
+    assert!(evs.iter().any(|e| e["type"] == "step" && e["detail"] == "Searching for sub-question 1"), "{body}");
+    assert!(
+        evs.iter()
+            .any(|e| e["type"] == "sources"
+                && e["sources"][0]["url"] == "https://www.wireguard.com/papers/wireguard.pdf")
+    );
+    let text: String = evs.iter().filter(|e| e["type"] == "delta").map(|e| e["text"].as_str().unwrap()).collect();
+    assert_eq!(text, "# Report\n\nWireGuard uses Curve25519 [1].");
+    assert!(evs.iter().any(|e| e["type"] == "done"), "{body}");
+}
+
+/// LDR searches through Gumshoe at /searxng/<token>: SearXNG's JSON shape,
+/// and nothing without the right token.
+#[tokio::test]
+async fn searxng_endpoint_for_research_needs_its_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = demo_config(dir.path());
+    cfg.research.search_token = Some("tok-123".into());
+    let (app, _) = app(cfg);
+    assert_eq!(send(&app, get("/searxng/tok-123")).await.0, StatusCode::OK);
+    assert_eq!(send(&app, get("/searxng/wrong/search?q=rust&format=json")).await.0, StatusCode::NOT_FOUND);
+    let (status, _, body) = send(&app, get("/searxng/tok-123/search?q=rust&format=json")).await;
+    assert_eq!(status, StatusCode::OK);
+    let v: Value = serde_json::from_str(&body).unwrap();
+    let first = &v["results"][0];
+    assert!(first["url"].as_str().unwrap().starts_with("https://") && first["content"].is_string(), "{body}");
+}

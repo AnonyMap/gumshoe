@@ -26,7 +26,9 @@ browser ─POST /api/answer─► web/api.rs::answer
                               ├─ search::search_all()             engines in parallel → RRF merge
                               ├─ quick / deep (ai/mod.rs)         ai::Backend: a Hermes instance (default,
                               │                                   provider kind "hermes"), an endpoint, or the mock
-                              └─ hermes::run_agent()              Hermes API server, tool steps
+                              ├─ hermes::run_agent()              Hermes API server, tool steps
+                              └─ research::run()                  Local Deep Research (Research mode)
+LDR ─GET /searxng/<token>/search─► research.rs (Gumshoe's engines, normal route)
 Hermes ─POST /mcp─► mcp.rs   (web_search, fetch_page; token decides normal vs incognito route)
 ephemeral Hermes ─HTTP(S)_PROXY─► egress/gateway.rs (open only while an incognito run holds a Lease)
 ```
@@ -39,7 +41,7 @@ ephemeral Hermes ─HTTP(S)_PROXY─► egress/gateway.rs (open only while an in
 | `src/doctor.rs` | `gumshoe doctor` and `POST /api/doctor`: end-to-end checks (engines, model, Hermes API, agent → MCP round trip); `probe_hermes` also feeds `/api/status` (the header pill) |
 | `src/config.rs` | Every setting, defaults, validation, secret redaction for the browser |
 | `src/state.rs` | `AppState` (shared): config snapshotting, settings updates |
-| `src/policy.rs` | **Request → Plan. Incognito rules R1–R5.** Pure function, heavily tested |
+| `src/policy.rs` | **Request → Plan. Incognito rules R1–R6** (R6: no Research in incognito). Pure function, heavily tested |
 | `src/ai/mod.rs` | Answer pipeline and `AnswerEvent` (the SSE protocol) |
 | `src/ai/prompts.rs` | Every prompt sent to a model |
 | `src/ai/fetch.rs` | Page fetching + **SSRF guard** |
@@ -48,6 +50,7 @@ ephemeral Hermes ─HTTP(S)_PROXY─► egress/gateway.rs (open only while an in
 | `src/hermes/` | Agent runs, SOUL.md storage/sync, container restart (wipe); `managed.rs` generates the bundled Hermes containers' `config.yaml` (with one `model_routes` entry per model endpoint) and `run.sh` (restarts Hermes when that config changes) |
 | `src/egress/` | Routes, reqwest clients, wireproxy supervisor, WireGuard config sanitiser, incognito gateway |
 | `src/mcp.rs` | MCP server (Streamable HTTP, JSON responses) |
+| `src/research.rs` | Research mode: Local Deep Research client (login/CSRF/cookies, start, poll, report) and the token-protected SearXNG-compatible `/searxng/<token>` endpoint LDR searches through |
 | `src/store.rs` | SQLite history + saved answers (normal mode only) |
 | `src/auth.rs` | Login, sessions, proxy auth, CSRF header check |
 | `src/web/` | Router, security headers, pages, JSON API; `assets/` is the whole UI (no build step) |

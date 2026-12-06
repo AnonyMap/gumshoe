@@ -101,6 +101,34 @@ services:
       - ./searxng:/etc/searxng:z
     networks: [gumshoe]
 
+  # Research mode: Local Deep Research (./install.sh --research). Reached
+  # only by Gumshoe on the compose network; not published on the host.
+  gumshoe-research:
+    profiles: [research]
+    image: docker.io/localdeepresearch/local-deep-research:${LDR_IMAGE_TAG:-latest}
+    container_name: gumshoe-research
+    restart: unless-stopped
+    environment:
+      - LDR_DATA_DIR=/data
+      - LDR_WEB_HOST=0.0.0.0
+      - LDR_WEB_PORT=5000
+      # LDR allows 5 logins per 15 min per address by default; only Gumshoe
+      # can reach this container, and it logs in after every restart.
+      - LDR_SECURITY_RATE_LIMIT_LOGIN=60 per 15 minutes
+      # Gumshoe sets the model per research (the endpoint Hermes uses).
+      - LDR_LLM_PROVIDER=openai_endpoint
+      # Searches go through Gumshoe: your engines, your route. The token is
+      # the secret path of that endpoint. Pinning the URL here is also what
+      # lets LDR use a private address.
+      - LDR_SEARCH_TOOL=searxng
+      - LDR_SEARCH_ENGINE_WEB_SEARXNG_DEFAULT_PARAMS_INSTANCE_URL=http://gumshoe:8080/searxng/${GUMSHOE_RESEARCH_SEARCH_TOKEN}
+      - LDR_SEARCH_ENGINE_WEB_SEARXNG_DEFAULT_PARAMS_RESULT_FORMAT=json
+    volumes:
+      - gumshoe-research-data:/data
+    extra_hosts:
+      - "host.containers.internal:host-gateway"
+    networks: [gumshoe]
+
 networks:
   gumshoe: {}
   gumshoe-private:
@@ -108,3 +136,4 @@ networks:
 
 volumes:
   gumshoe-hermes-home: {}
+  gumshoe-research-data: {}

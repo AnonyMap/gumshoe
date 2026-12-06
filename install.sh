@@ -16,7 +16,7 @@ IMAGE="localhost/gumshoe:latest"
 
 MODEL_URL="" MODEL="" MODEL_KEY="" PASSWORD="${GUMSHOE_PASSWORD:-}" NO_PASSWORD=0 PROTECT=""
 PUBLIC_URL="" PORT="" LISTEN="" CONTEXT="" DEFAULT_MODE="" ENGINE="" SKIP_BUILD=0 NO_START=0
-DOCTOR_ONLY=0 SEARXNG=0 CLOUD_MODEL=0
+DOCTOR_ONLY=0 SEARXNG=0 RESEARCH=0 CLOUD_MODEL=0
 
 usage() {
   cat <<'EOF'
@@ -44,6 +44,9 @@ Access:
 Other:
   --default-mode MODE   results | quick | deep | agent (default quick).
   --searxng             Also run a private SearXNG engine.
+  --research            Also run Local Deep Research: the "Research" mode
+                        (long reports; searches go through Gumshoe).
+                        Remembered for later runs, like --searxng.
   --engine podman|docker  Container engine (auto-detected, Podman preferred).
   --skip-build          Use the existing image.
   --no-start            Prepare files only.
@@ -68,6 +71,7 @@ while [[ $# -gt 0 ]]; do
     --port) PORT="$2"; shift 2 ;;
     --default-mode) DEFAULT_MODE="$2"; shift 2 ;;
     --searxng) SEARXNG=1; shift ;;
+    --research) RESEARCH=1; shift ;;
     --engine) ENGINE="$2"; shift 2 ;;
     --skip-build) SKIP_BUILD=1; shift ;;
     --no-start) NO_START=1; shift ;;
@@ -91,7 +95,6 @@ if $ENGINE compose version >/dev/null 2>&1; then COMPOSE=("$ENGINE" compose)
 elif [[ $ENGINE == podman ]] && command -v podman-compose >/dev/null 2>&1; then COMPOSE=(podman-compose)
 else die "no compose tool for $ENGINE. Fedora: sudo dnf install podman-compose   Debian/Ubuntu: install docker-compose-plugin"; fi
 COMPOSE+=(-f "$DEPLOY/compose.yaml")
-if [[ $SEARXNG == 1 ]]; then COMPOSE+=(--profile searxng); fi
 
 doctor() {
   # Hermes needs a little time after start (and longer on first boot, while
@@ -145,6 +148,17 @@ setenv() {
   printf "%s='%s'\n" "$key" "$val" >> "$tmp"
   cat "$tmp" > "$ENVF"; rm -f "$tmp"
 }
+
+# Optional services: remembered in .env, so a plain ./install.sh (updates)
+# keeps them running.
+[[ $SEARXNG == 1 ]] && setenv GUMSHOE_SEARXNG 1
+if [[ $RESEARCH == 1 ]]; then
+  setenv GUMSHOE_RESEARCH 1
+  grep -q '^GUMSHOE_RESEARCH_PASSWORD=' "$ENVF" || setenv GUMSHOE_RESEARCH_PASSWORD "$(token)"
+  grep -q '^GUMSHOE_RESEARCH_SEARCH_TOKEN=' "$ENVF" || setenv GUMSHOE_RESEARCH_SEARCH_TOKEN "$(token)"
+fi
+grep -q "^GUMSHOE_SEARXNG='1'" "$ENVF" && COMPOSE+=(--profile searxng)
+grep -q "^GUMSHOE_RESEARCH='1'" "$ENVF" && COMPOSE+=(--profile research)
 [[ -n "$PORT" ]] && setenv GUMSHOE_PORT "$PORT"
 [[ -n "$LISTEN" ]] && setenv GUMSHOE_LISTEN "$LISTEN"
 [[ -n "$MODEL_KEY" ]] && setenv MODEL_API_KEY "$MODEL_KEY"
@@ -216,6 +230,7 @@ args=()
 [[ $NO_PASSWORD == 1 ]] && args+=(--auth none)
 [[ $NO_PASSWORD == 0 && -n "$PASSWORD" ]] && args+=(--auth password)
 [[ -n $PROTECT ]] && args+=(--protect "$PROTECT")
+[[ $RESEARCH == 1 ]] && args+=(--research true)
 key_env=()
 [[ -n "$MODEL_KEY" ]] && key_env=(-e "MODEL_API_KEY=$MODEL_KEY")
 # init-config also writes data/hermes-seed*/ (the Hermes containers mount them).

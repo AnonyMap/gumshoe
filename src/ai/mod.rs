@@ -147,6 +147,12 @@ pub async fn run(deps: Deps<'_>, plan: Plan, tx: Tx) {
             lease = Some(gw.lease(&route.name, route.target.clone()).await);
         }
 
+        // Research: Local Deep Research does its own searching (through
+        // Gumshoe's /searxng endpoint) and writes the whole report.
+        if plan.mode == Mode::Research {
+            return crate::research::run(&deps, &plan.query, &tx).await;
+        }
+
         let needs_search = match (&plan.mode, &plan.instance) {
             (Mode::Agent, Some(inst)) => inst.seed_results,
             _ => true,

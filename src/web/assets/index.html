@@ -55,6 +55,8 @@
       <label><input type="radio" name="mode" value="quick"><span>Quick answer</span></label>
       <label><input type="radio" name="mode" value="deep"><span>Deep dive</span></label>
       <label><input type="radio" name="mode" value="agent"><span>Agent</span></label>
+      <!-- Shown only when Local Deep Research is installed (research_enabled). -->
+      <label><input type="radio" name="mode" value="research"><span>Research</span></label>
     </div>
     <!-- Which AI answers is a setting (Settings → AI), not a per-search choice.
          The route menu only appears once a tunnel exists. -->
@@ -90,7 +92,7 @@
     <aside class="rail" id="rail" hidden>
       <section id="route-box"><p class="route" id="route"></p><p class="route" id="backend" hidden></p><p class="route fanout" id="fanout" hidden></p></section>
       <section id="sources-box" hidden><h2>Sources</h2><ol class="sources" id="sources"></ol></section>
-      <section id="steps-box" hidden><h2>Agent steps</h2><ol class="steps" id="steps"></ol></section>
+      <section id="steps-box" hidden><h2 id="steps-title">Agent steps</h2><ol class="steps" id="steps"></ol></section>
     </aside>
   </main>
 

@@ -90,6 +90,7 @@ fn mode_str(m: Mode) -> &'static str {
         Mode::Quick => "quick",
         Mode::Deep => "deep",
         Mode::Agent => "agent",
+        Mode::Research => "research",
     }
 }
 
@@ -98,6 +99,7 @@ fn parse_mode(s: &str) -> Mode {
         "quick" => Mode::Quick,
         "deep" => Mode::Deep,
         "agent" => Mode::Agent,
+        "research" => Mode::Research,
         _ => Mode::Results,
     }
 }

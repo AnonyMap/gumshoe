@@ -8,6 +8,8 @@
 //! Incognito rules enforced here:
 //!   R1. `record` is false — nothing is written to history.
 //!   R2. With `incognito.require_tunnel`, a search without a tunnel is refused.
+//!   R6. Research mode (Local Deep Research) is refused in incognito: LDR
+//!       stores its reports.
 //!   R3. With `incognito.require_local_models`, only `local = true` providers.
 //!   R4. Agent mode obeys `incognito.agent_policy` (ephemeral-only by default).
 //!   R5. Anything that still leaves the tunnel (e.g. a cloud LLM called
@@ -29,6 +31,8 @@ pub enum Mode {
     Deep,
     /// Hand the question to a Hermes agent.
     Agent,
+    /// A long, iterative report from Local Deep Research (`[research]`).
+    Research,
 }
 
 /// A search request as sent by the browser.
@@ -87,6 +91,30 @@ pub fn plan(cfg: &Config, req: &AnswerRequest) -> Result<Plan, String> {
     }
     if req.incognito && cfg.incognito.require_tunnel && route_name == "direct" {
         return Err("Incognito requires a tunnel (incognito.require_tunnel). Pick one in the tunnel menu.".into()); // R2
+    }
+
+    // ── Research (Local Deep Research) ───────────────────────────────────
+    if req.mode == Mode::Research {
+        if !cfg.research.enabled {
+            return Err(
+                "Research isn't set up yet: it needs Local Deep Research. Run ./install.sh --research on the server \
+                 (docs/RESEARCH.md)."
+                    .into(),
+            );
+        }
+        if req.incognito {
+            // R6: LDR keeps every report in its own database; incognito
+            // promises nothing is kept.
+            return Err(
+                "Research isn't available in incognito: Local Deep Research keeps every report it writes.".into()
+            );
+        }
+        if cfg.research.read_pages && route_name != "direct" {
+            notices.push(format!(
+                "Research searches through {route_name}, but Local Deep Research opens the pages it reads from this \
+                 server, not through {route_name}. Turn off \"Research reads pages\" in Settings to keep everything on the route."
+            ));
+        }
     }
 
     // ── Provider (Quick / Deep) ──────────────────────────────────────────
@@ -422,5 +450,20 @@ mod tests {
         c.incognito.auto_tunnel = true;
         c.tunnels.clear();
         assert_eq!(plan(&c, &req(Mode::Results, true)).unwrap().route_name, "direct", "no tunnel: direct");
+    }
+
+    #[test]
+    fn r6_research_needs_ldr_and_is_never_incognito() {
+        let mut c = cfg();
+        assert!(plan(&c, &req(Mode::Research, false)).unwrap_err().contains("--research"));
+        c.research.enabled = true;
+        assert!(plan(&c, &req(Mode::Research, false)).is_ok());
+        assert!(plan(&c, &req(Mode::Research, true)).unwrap_err().contains("incognito"));
+        // Reading pages on a tunnel route is said out loud.
+        let mut r = req(Mode::Research, false);
+        r.tunnel = Some("vpn".into());
+        assert!(plan(&c, &r).unwrap().notices.iter().any(|n| n.contains("not through vpn")));
+        c.research.read_pages = false;
+        assert!(plan(&c, &r).unwrap().notices.is_empty());
     }
 }
