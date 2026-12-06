@@ -325,6 +325,8 @@ function resetView() {
   $('route').replaceChildren();
   $('backend').replaceChildren();
   $('backend').hidden = true;
+  $('fanout').replaceChildren();
+  $('fanout').hidden = true;
   setStatus('');
 }
 
@@ -434,6 +436,11 @@ function handleEvent(ev) {
     case 'route':
       $('route').replaceChildren('Searching via ', el('b', { text: ev.name === 'direct' ? 'direct connection' : ev.name }),
         ev.incognito ? ', incognito' : '');
+      break;
+    case 'queries':
+      // Query fan-out: the extra searches run next to the question.
+      $('fanout').hidden = false;
+      $('fanout').replaceChildren('Also searched ', ...ev.queries.flatMap((q, i) => [i ? ', ' : '', el('q', { text: q })]));
       break;
     case 'backend':
       $('backend').hidden = false;
@@ -700,6 +707,7 @@ const SCHEMAS = {
     ['quick_max_sources', 'Quick: sources', 'number'], ['deep_max_sources', 'Deep: pages read', 'number'],
     ['page_char_limit', 'Deep: characters per page', 'number'], ['summary_concurrency', 'Deep: parallel summaries', 'number'],
     ['request_timeout_secs', 'Model timeout (s)', 'number'],
+    ['fan_out_queries', 'Fan-out: extra searches', 'number'],
   ],
   incognito: [
     ['require_tunnel', 'Refuse incognito without a tunnel', 'bool'],
@@ -870,6 +878,18 @@ function aiChoices() {
   return box;
 }
 
+/** Query fan-out (as in Google's AI Mode) per answer mode. */
+function fanOutField() {
+  const ai = S.settings.ai;
+  const box = (key, label) => el('label', { class: 'field' }, el('span', { text: label }),
+    el('input', { type: 'checkbox', checked: !!ai[key], onchange: (e) => (ai[key] = e.target.checked) }));
+  return el('div', {},
+    el('h3', { text: 'Search several angles' }),
+    box('fan_out_deep', 'Deep dive'),
+    box('fan_out_quick', 'Quick answer'),
+    el('p', { class: 'form-help', text: 'Before searching, the AI splits your question into a few extra searches (other terms, sub-questions, recent news); all of them run at once and the results are merged. Better coverage for a few extra seconds. Quick answer is off by default to keep it quick.' }));
+}
+
 function defaultModeField() {
   const sel = el('select', { onchange: (e) => (S.settings.ui.default_mode = e.target.value) },
     ...Object.keys(MODE_HINTS).map((m) => el('option', { value: m, text: MODE_HINTS[m].split(':')[0] })));
@@ -930,7 +950,7 @@ function accessSettings() {
 /* Tabs: [name, render, levels]. Simple shows the everyday choices; Advanced
    adds every field, API keys, and the raw configuration. */
 const TABS = [
-  ['AI', () => el('div', {}, aiChoices(), defaultModeField(),
+  ['AI', () => el('div', {}, aiChoices(), fanOutField(), defaultModeField(),
     S.settingsLevel === 'advanced' ? el('div', {}, el('h3', { text: 'Answer tuning' }), objectForm(S.settings.ai, SCHEMAS.ai)) : null,
     saveButton()), ['simple', 'advanced']],
   ['Search', () => el('div', {},

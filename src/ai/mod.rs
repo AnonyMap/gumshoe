@@ -76,6 +76,10 @@ pub enum AnswerEvent {
     Backend {
         label: String,
     },
+    /// Query fan-out: the extra searches run alongside the question.
+    Queries {
+        queries: Vec<String>,
+    },
     /// Model reasoning text (collapsed in the UI).
     Reasoning {
         text: String,
@@ -147,13 +151,38 @@ pub async fn run(deps: Deps<'_>, plan: Plan, tx: Tx) {
             (Mode::Agent, Some(inst)) => inst.seed_results,
             _ => true,
         };
+        // Quick/Deep: resolve who answers first; the same backend plans the
+        // fan-out searches.
+        let backend = match plan.mode {
+            Mode::Quick | Mode::Deep => {
+                let provider = plan.provider.as_ref().expect("policy sets provider");
+                let b = Backend::resolve(&deps, &route, provider, plan.instance.as_ref()).await?;
+                send(&tx, AnswerEvent::Backend { label: b.label.clone() }).await?;
+                Some(b)
+            }
+            _ => None,
+        };
         let outcome = if needs_search {
+            let fan_out = match plan.mode {
+                Mode::Deep => deps.cfg.ai.fan_out_deep,
+                Mode::Quick => deps.cfg.ai.fan_out_quick,
+                _ => false,
+            };
+            let mut queries = vec![plan.query.clone()];
+            if let (true, Some(b)) = (fan_out && deps.cfg.ai.fan_out_queries > 0, &backend) {
+                send(&tx, AnswerEvent::Status { message: "Planning searches…".into() }).await?;
+                let extra = plan_searches(b, &plan.query, deps.cfg.ai.fan_out_queries).await;
+                if !extra.is_empty() {
+                    send(&tx, AnswerEvent::Queries { queries: extra.clone() }).await?;
+                }
+                queries.extend(extra);
+            }
             send(&tx, AnswerEvent::Status { message: "Searching…".into() }).await?;
             // Engines on this server need the direct client (see LocalEngines).
             let direct = deps.egress.client_for(&ProxyTarget::Direct).await?;
             let strict = plan.incognito && deps.cfg.incognito.require_tunnel;
             let local = search::LocalEngines::for_route(&route, &direct, strict);
-            let o = search::search_all(&deps.cfg.engines, &deps.cfg.search, &route.client, local, &plan.query).await;
+            let o = search::search_many(&deps.cfg.engines, &deps.cfg.search, &route.client, local, &queries).await;
             for message in &o.notices {
                 send(&tx, AnswerEvent::Notice { message: message.clone() }).await?;
             }
@@ -163,23 +192,15 @@ pub async fn run(deps: Deps<'_>, plan: Plan, tx: Tx) {
             SearchOutcome::default()
         };
 
-        match plan.mode {
-            Mode::Results => {}
-            Mode::Quick | Mode::Deep => {
-                let provider = plan.provider.as_ref().expect("policy sets provider");
-                let backend = Backend::resolve(&deps, &route, provider, plan.instance.as_ref()).await?;
-                send(&tx, AnswerEvent::Backend { label: backend.label.clone() }).await?;
-                if plan.mode == Mode::Quick {
-                    quick(&deps, &backend, &plan.query, &outcome, &tx).await?
-                } else {
-                    deep(&deps, &route, &backend, &plan.query, &outcome, &tx).await?
-                }
-            }
-            Mode::Agent => {
+        match (plan.mode, &backend) {
+            (Mode::Quick, Some(b)) => quick(&deps, b, &plan.query, &outcome, &tx).await?,
+            (Mode::Deep, Some(b)) => deep(&deps, &route, b, &plan.query, &outcome, &tx).await?,
+            (Mode::Agent, _) => {
                 let inst = plan.instance.as_ref().expect("policy sets instance");
                 send(&tx, AnswerEvent::Backend { label: hermes::label(inst) }).await?;
                 hermes::run_agent(&deps, inst, &plan.query, &outcome.results, &tx).await?;
             }
+            _ => {}
         }
         anyhow::Ok(())
     }
@@ -219,6 +240,23 @@ fn source_refs(results: &[SearchResult]) -> Vec<SourceRef> {
         .enumerate()
         .map(|(i, r)| SourceRef { index: i + 1, title: r.title.clone(), url: r.url.clone() })
         .collect()
+}
+
+/// Query fan-out: ask the answering model for extra searches. Any failure
+/// just means no extra searches (the question itself is always searched).
+async fn plan_searches(backend: &Backend, question: &str, n: usize) -> Vec<String> {
+    let messages = vec![
+        ChatMessage::system(backend.system(&prompts::fanout_system(n))),
+        ChatMessage::user(prompts::fanout_user_prompt(question)),
+    ];
+    match backend.complete(MockTask::FanOut, messages).await {
+        Ok(reply) => prompts::parse_fanout(&reply, question, n),
+        Err(e) => {
+            // invariant 2: the error, never the question.
+            tracing::warn!(error = %e, "query fan-out failed; searching the question only");
+            Vec::new()
+        }
+    }
 }
 
 async fn quick(

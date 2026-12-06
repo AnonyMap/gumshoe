@@ -107,6 +107,13 @@
     return sse(async (send) => {
       if (mode !== 'results') send({ type: 'status', message: 'Connecting…' });
       send({ type: 'route', name: req.tunnel || 'direct', incognito: !!req.incognito });
+      if (mode === 'quick' || mode === 'deep') send({ type: 'backend', label: BACKEND });
+      if (mode === 'deep') {
+        // Query fan-out, as the real server does it with the mock model.
+        send({ type: 'status', message: 'Planning searches…' });
+        await sleep(250);
+        send({ type: 'queries', queries: [`${q} explained`, `${q} pros and cons`, `latest ${q}`] });
+      }
       send({ type: 'status', message: 'Searching…' });
       await sleep(250);
       const outcome = search(q);
@@ -115,14 +122,12 @@
       const refs = (rs) => rs.map((r, i) => ({ index: i + 1, title: r.title, url: r.url }));
       if (mode === 'quick') {
         const rs = top(8);
-        send({ type: 'backend', label: BACKEND });
         send({ type: 'sources', sources: refs(rs) });
         send({ type: 'status', message: `Asking ${BACKEND}…` });
         await sleep(300);
         await streamText(send, answer('quick', q, rs.map((r) => r.title)));
       } else if (mode === 'deep') {
         const rs = top(5);
-        send({ type: 'backend', label: BACKEND });
         send({ type: 'sources', sources: refs(rs) });
         send({ type: 'status', message: `Reading ${rs.length} pages…` });
         await sleep(500);

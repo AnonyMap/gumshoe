@@ -125,6 +125,11 @@ deep_max_sources = 5
 page_char_limit = 6000
 summary_concurrency = 2  # one local GPU: keep this at 1-2
 request_timeout_secs = 180
+# Query fan-out (like Google's AI Mode): the AI splits the question into a few
+# extra searches that run in parallel and are merged with the question's results.
+fan_out_deep = true
+fan_out_quick = false     # adds one model call before Quick answers
+fan_out_queries = 3
 
 # ── Hermes Agent instances (Agent mode) ─────────────────────────────────────
 # The two Hermes containers in deploy/compose.yaml are "managed": Gumshoe

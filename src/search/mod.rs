@@ -13,6 +13,8 @@ pub mod mock;
 pub mod searxng;
 
 use std::collections::HashMap;
+
+use futures::StreamExt;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -131,14 +133,34 @@ pub async fn search_all(
     local: LocalEngines<'_>,
     text: &str,
 ) -> SearchOutcome {
-    let started = Instant::now();
-    let q = SearchQuery {
-        text: text.trim().to_string(),
-        region: settings.region.clone(),
-        safe_search: settings.safe_search,
-    };
-    let timeout = Duration::from_secs(settings.timeout_secs.max(1));
+    search_many(engines, settings, client, local, &[text.to_string()]).await
+}
 
+/// Weight of the extra (fan-out) searches relative to the question itself
+/// in the merge: they widen the net, the question still decides the top.
+const FAN_OUT_WEIGHT: f64 = 0.7;
+
+/// [`search_all`] for several queries at once (query fan-out): every engine
+/// answers every query, and all the lists are merged with RRF, the first
+/// query (the question) at full weight. Requests run with bounded
+/// concurrency so one engine isn't hit with all queries at once.
+pub async fn search_many(
+    engines: &[EngineConfig],
+    settings: &SearchConfig,
+    client: &reqwest::Client,
+    local: LocalEngines<'_>,
+    queries: &[String],
+) -> SearchOutcome {
+    let started = Instant::now();
+    let timeout = Duration::from_secs(settings.timeout_secs.max(1));
+    let queries: Vec<SearchQuery> = queries
+        .iter()
+        .map(|t| SearchQuery {
+            text: t.trim().to_string(),
+            region: settings.region.clone(),
+            safe_search: settings.safe_search,
+        })
+        .collect();
     // Local engines (see `LocalEngines`): they cannot be reached through a
     // tunnel, so they use the direct client; external engines always follow
     // the route, and a failing tunnel stays an error (egress invariant 4).
@@ -177,28 +199,53 @@ pub async fn search_all(
             }
         }
     }
-    let futures = enabled.iter().map(|&(e, cl)| {
-        let q = &q;
-        async move {
-            let r = tokio::time::timeout(timeout, run_engine(e, cl, q)).await;
-            let r = match r {
+    // One job per (query, engine). At most two requests per engine at a time.
+    // Jobs own their data (cheap clones): borrowed captures inside a stream
+    // trip the compiler's higher-ranked lifetime check in spawned tasks.
+    let jobs: Vec<(usize, EngineConfig, reqwest::Client, SearchQuery)> = queries
+        .iter()
+        .enumerate()
+        .flat_map(|(qi, q)| enabled.iter().map(move |&(e, cl)| (qi, e.clone(), cl.clone(), q.clone())))
+        .collect();
+    let concurrency = (enabled.len() * 2).max(1);
+    let outcomes: Vec<(usize, EngineConfig, anyhow::Result<Vec<RawResult>>)> =
+        futures::stream::iter(jobs.into_iter().map(|(qi, e, cl, q)| async move {
+            let r = match tokio::time::timeout(timeout, run_engine(&e, &cl, &q)).await {
                 Ok(inner) => inner,
                 Err(_) => Err(anyhow::anyhow!("timed out after {}s", timeout.as_secs())),
             };
-            (e, r)
-        }
-    });
-    let outcomes = futures::future::join_all(futures).await;
+            (qi, e, r)
+        }))
+        .buffer_unordered(concurrency)
+        .collect()
+        .await;
 
     let mut per_engine = Vec::new();
-    for (engine, result) in outcomes {
+    let mut ok_engines = std::collections::HashSet::new();
+    let mut failures: Vec<(String, String)> = Vec::new();
+    // Stable order: question first, then by engine.
+    let mut outcomes = outcomes;
+    outcomes.sort_by_key(|(qi, e, _)| (*qi, e.name.clone()));
+    for (qi, engine, result) in outcomes {
         match result {
-            Ok(list) => per_engine.push((engine.name.clone(), engine.weight, list)),
+            Ok(list) => {
+                ok_engines.insert(engine.name.clone());
+                let weight = if qi == 0 { engine.weight } else { engine.weight * FAN_OUT_WEIGHT };
+                per_engine.push((engine.name.clone(), weight, list));
+            }
             // Note: we log the engine and error but never the query text.
             Err(err) => {
                 tracing::warn!(engine = %engine.name, error = %err, "engine failed");
-                errors.push(EngineError { engine: engine.name.clone(), message: err.to_string() });
+                if !failures.iter().any(|(n, _)| *n == engine.name) {
+                    failures.push((engine.name.clone(), err.to_string()));
+                }
             }
+        }
+    }
+    // An engine that answered some queries isn't reported as failed.
+    for (engine, message) in failures {
+        if !ok_engines.contains(&engine) {
+            errors.push(EngineError { engine, message });
         }
     }
 
@@ -458,5 +505,36 @@ mod tests {
         assert_eq!(out.results.len(), 1);
         assert_eq!(out.results[0].url, "https://routed-result.example");
         assert!(out.notices.is_empty(), "self_routed engines need no warning");
+    }
+
+    /// Query fan-out: every engine answers every query, the lists merge, and
+    /// an engine is only reported failed if it failed for every query.
+    #[tokio::test]
+    async fn search_many_merges_all_queries() {
+        let engines = vec![EngineConfig {
+            name: "mock".into(),
+            kind: EngineKind::Mock,
+            enabled: true,
+            weight: 1.0,
+            base_url: None,
+            api_key: None,
+            api_key_env: None,
+            self_routed: false,
+        }];
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let settings = SearchConfig { max_results: 100, ..SearchConfig::default() };
+        let one = search_all(&engines, &settings, &client, LocalEngines::SameRoute, "rust").await;
+        let many = search_many(
+            &engines,
+            &settings,
+            &client,
+            LocalEngines::SameRoute,
+            &["rust".into(), "tokio runtime".into()],
+        )
+        .await;
+        assert!(many.errors.is_empty());
+        assert!(many.results.len() > one.results.len(), "{} vs {}", many.results.len(), one.results.len());
+        // The question's own results still rank first.
+        assert_eq!(many.results[0].url, one.results[0].url);
     }
 }

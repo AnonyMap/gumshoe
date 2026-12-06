@@ -504,3 +504,6 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }
    before the animation starts; app.js (or a 3 s failsafe) removes it. */
 .brand .wordmark path { stroke-dasharray: 1 2; } /* pathLength=1: one dash covers the stroke */
 .intro-pending .brand .wordmark path { stroke-dashoffset: 1; }
+
+/* Query fan-out: the extra searches, quoted. */
+.route.fanout q { font-style: italic; }
