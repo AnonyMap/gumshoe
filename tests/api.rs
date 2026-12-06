@@ -680,3 +680,22 @@ async fn model_dropdown_lists_models_with_the_stored_key() {
     let sent = other.received_requests().await.unwrap();
     assert!(sent.iter().all(|r| !r.headers.contains_key("authorization")), "stored key leaked to another host");
 }
+
+/// Deep dive fans the question out into extra searches (like Google's AI
+/// Mode), says which, and merges everything.
+#[tokio::test]
+async fn deep_dive_fans_out_into_extra_searches() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = app(demo_config(dir.path()));
+    let (status, _, body) =
+        send(&app, post_json("/api/answer", json!({"query": "e-ink tablets", "mode": "deep"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let evs = events(&body);
+    let queries = evs.iter().find(|e| e["type"] == "queries").expect("queries event");
+    assert_eq!(queries["queries"].as_array().unwrap().len(), 3, "{queries}");
+    assert!(evs.iter().any(|e| e["type"] == "done"));
+
+    // Quick answers don't fan out by default.
+    let (_, _, body) = send(&app, post_json("/api/answer", json!({"query": "e-ink tablets", "mode": "quick"}))).await;
+    assert!(!events(&body).iter().any(|e| e["type"] == "queries"));
+}

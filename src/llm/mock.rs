@@ -18,6 +18,8 @@ pub enum MockTask {
     Summary,
     Deep,
     Agent,
+    /// Query fan-out: a JSON array of extra searches.
+    FanOut,
 }
 
 const FOOTER: &str =
@@ -40,6 +42,12 @@ pub fn respond(task: MockTask, messages: &[ChatMessage]) -> String {
     let title = |i: usize| sources.get(i).map(|(_, t)| t.clone()).unwrap_or_else(|| "one source".into());
 
     match task {
+        MockTask::FanOut => serde_json::json!([
+            format!("{question} explained"),
+            format!("{question} pros and cons"),
+            format!("latest {question}")
+        ])
+        .to_string(),
         MockTask::Summary => {
             // Skip the page's first line (its heading) and take a few sentences.
             let text = user.split("PAGE TEXT:").nth(1).unwrap_or("").trim();

@@ -69,6 +69,55 @@ Rules: cite every factual claim inline with source numbers like [2]. Use only th
 If the evidence is thin or conflicting, say so."
 );
 
+/// Query fan-out: ask for up to `n` extra searches (JSON array). The scope
+/// is included because models otherwise refuse to even plan searches on
+/// mature topics.
+pub fn fanout_system(n: usize) -> String {
+    format!(
+        "You plan web searches for a search engine. Given a question, write up to {n} extra search-engine queries \
+         (2-8 words each) that together cover what a thorough answer needs: the key facts, sub-questions, recent \
+         developments, and other terms people use for the same thing. Do not repeat the question itself. Output only a \
+         JSON array of strings, nothing else.\n{}",
+        scope!()
+    )
+}
+
+/// Query fan-out user turn.
+pub fn fanout_user_prompt(question: &str) -> String {
+    format!("Question: {question}")
+}
+
+/// Pull the extra queries out of a fan-out reply: a JSON array if there is
+/// one, else one query per line. Trimmed, de-duplicated (also against the
+/// question), at most `n`.
+pub fn parse_fanout(reply: &str, question: &str, n: usize) -> Vec<String> {
+    let from_json = reply
+        .find('[')
+        .zip(reply.rfind(']'))
+        .filter(|(a, b)| a < b)
+        .and_then(|(a, b)| serde_json::from_str::<Vec<String>>(&reply[a..=b]).ok());
+    let candidates = from_json.unwrap_or_else(|| {
+        reply
+            .lines()
+            .map(|l| l.trim().trim_start_matches(|c: char| c.is_ascii_digit() || "-*.) ".contains(c)).to_string())
+            .collect()
+    });
+    let mut seen = vec![question.trim().to_lowercase()];
+    let mut out = Vec::new();
+    for q in candidates {
+        let q = q.trim().trim_matches(|c| c == '"' || c == '\'' || c == '`').trim().to_string();
+        if q.is_empty() || q.chars().count() > 200 || seen.contains(&q.to_lowercase()) {
+            continue;
+        }
+        seen.push(q.to_lowercase());
+        out.push(q);
+        if out.len() >= n {
+            break;
+        }
+    }
+    out
+}
+
 /// Agent mode: the user turn sent to Hermes.
 pub fn agent_user_prompt(question: &str, seed: Option<&[SearchResult]>) -> String {
     let mut p = format!(
@@ -126,8 +175,22 @@ mod tests {
     /// Every answer prompt carries the adult-search scope (fewer refusals)
     /// with its three hard limits.
     #[test]
+    fn fanout_replies_are_parsed_leniently() {
+        let q = "best e-ink tablet";
+        assert_eq!(
+            parse_fanout("Sure! [\"e-ink tablet reviews 2026\", \"Best E-Ink Tablet\", \"boox vs remarkable\"]", q, 5),
+            vec!["e-ink tablet reviews 2026", "boox vs remarkable"]
+        );
+        assert_eq!(
+            parse_fanout("1. boox note air\n2) remarkable paper pro\n- kindle scribe", q, 2),
+            vec!["boox note air", "remarkable paper pro"]
+        );
+        assert!(parse_fanout("", q, 3).is_empty());
+    }
+
+    #[test]
     fn answer_prompts_carry_the_scope() {
-        for p in [QUICK_SYSTEM, SUMMARY_SYSTEM, DEEP_SYSTEM] {
+        for p in [QUICK_SYSTEM, SUMMARY_SYSTEM, DEEP_SYSTEM, &fanout_system(3)] {
             assert!(p.contains("search engine for adults") && p.contains("Hard limits"), "{p}");
         }
     }

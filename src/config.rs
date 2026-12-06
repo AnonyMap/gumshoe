@@ -310,6 +310,13 @@ pub struct AiConfig {
     /// Parallel per-source summaries in Deep mode (keep low for one local GPU).
     pub summary_concurrency: usize,
     pub request_timeout_secs: u64,
+    /// Query fan-out (as in Google's AI Mode): the model first splits the
+    /// question into extra searches, all run in parallel and merged. Deep
+    /// dive: on by default. Quick answer: off by default (adds a model call).
+    pub fan_out_deep: bool,
+    pub fan_out_quick: bool,
+    /// Extra searches per question (besides the question itself).
+    pub fan_out_queries: usize,
 }
 
 impl Default for AiConfig {
@@ -321,6 +328,9 @@ impl Default for AiConfig {
             page_char_limit: 6000,
             summary_concurrency: 2,
             request_timeout_secs: 180,
+            fan_out_deep: true,
+            fan_out_quick: false,
+            fan_out_queries: 3,
         }
     }
 }
