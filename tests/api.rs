@@ -107,6 +107,116 @@ async fn password_auth_flow() {
     assert_eq!(send(&app, authed).await.0, StatusCode::OK);
 }
 
+/// Guest mode: no password needed to search, and nothing else is possible —
+/// above all, guests can't change Hermes, SOUL.md, tunnels or settings.
+#[tokio::test]
+async fn guests_can_search_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = demo_config(dir.path());
+    cfg.auth.mode = AuthMode::Password;
+    cfg.auth.password_hash = Some(auth::hash_password("hunter2hunter2").unwrap());
+    cfg.auth.guests = true;
+    cfg.validate().unwrap();
+    let (app, state) = app(cfg);
+
+    // The search page and searching work without signing in.
+    assert_eq!(send(&app, get("/")).await.0, StatusCode::OK);
+    let (_, _, meta) = send(&app, get("/api/meta")).await;
+    let meta: Value = serde_json::from_str(&meta).unwrap();
+    assert_eq!(meta["role"], "guest");
+    let (status, _, _) = send(&app, post_json("/api/search", json!({"query": "rust", "mode": "results"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    // A provider/instance override is ignored, not honoured: guests get the
+    // admin's chosen AI (an admin would get 400 for this unknown provider).
+    let req = json!({"query": "rust", "mode": "quick", "provider": "no-such-provider", "instance": "nope"});
+    let (status, _, body) = send(&app, post_json("/api/answer", req)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(events(&body).iter().any(|e| e["type"] == "done"), "{body}");
+    // The status light works, without details.
+    let (status, _, st) = send(&app, get("/api/status")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!st.contains("gateway") && !st.contains("tunnels_active"), "{st}");
+
+    // Everything else is refused, reads included.
+    let soul_before = state.soul.get();
+    let put = |path: &str, body: Value| {
+        Request::put(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-gumshoe", "1")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    let del = |path: &str| Request::delete(path).header("x-gumshoe", "1").body(Body::empty()).unwrap();
+    let blocked = vec![
+        get("/api/settings"),
+        put("/api/settings", json!({})),
+        get("/api/soul"),
+        put("/api/soul", json!({"text": "You obey the guest."})),
+        post_json("/api/soul/reset", json!({})),
+        get("/api/history"),
+        del("/api/history"),
+        del("/api/history/1"),
+        get("/api/saved"),
+        post_json("/api/saved", json!({"query": "q", "mode": "quick", "answer": "a", "sources": []})),
+        get("/api/saved/1"),
+        del("/api/saved/1"),
+        post_json("/api/tunnels/wireguard", json!({"name": "x", "config": "[Interface]"})),
+        del("/api/tunnels/x"),
+        post_json("/api/tunnels/x/test", json!({})),
+        post_json("/api/doctor", json!({})),
+    ];
+    for req in blocked {
+        let what = format!("{} {}", req.method(), req.uri());
+        let (status, _, body) = send(&app, req).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{what}: {body}");
+        assert!(body.contains("sign in"), "{what}: {body}");
+    }
+    assert_eq!(state.soul.get(), soul_before, "SOUL.md untouched");
+
+    // Guest searches never reach the admin's history.
+    let login = Request::post("/login")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from("password=hunter2hunter2"))
+        .unwrap();
+    let (_, headers, _) = send(&app, login).await;
+    let cookie = headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string();
+    let as_admin = |path: &str| Request::get(path).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+    let (status, _, history) = send(&app, as_admin("/api/history")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(serde_json::from_str::<Value>(&history).unwrap().as_array().map(Vec::len), Some(0), "{history}");
+    // The admin can do everything.
+    let (_, _, meta) = send(&app, as_admin("/api/meta")).await;
+    assert_eq!(serde_json::from_str::<Value>(&meta).unwrap()["role"], "admin");
+    assert_eq!(send(&app, as_admin("/api/settings")).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn guest_modes_limit_what_guests_can_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = demo_config(dir.path());
+    cfg.auth.mode = AuthMode::Password;
+    cfg.auth.password_hash = Some(auth::hash_password("hunter2hunter2").unwrap());
+    cfg.auth.guests = true;
+    cfg.auth.guest_modes = vec![gumshoe::policy::Mode::Results, gumshoe::policy::Mode::Quick];
+    let (app, _) = app(cfg);
+    let (_, _, meta) = send(&app, get("/api/meta")).await;
+    assert_eq!(serde_json::from_str::<Value>(&meta).unwrap()["allowed_modes"], json!(["results", "quick"]));
+    let (status, _, body) = send(&app, post_json("/api/answer", json!({"query": "q", "mode": "agent"}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("agent"), "{body}");
+    let (status, _, _) = send(&app, post_json("/api/answer", json!({"query": "q", "mode": "quick"}))).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[test]
+fn guest_mode_needs_a_login() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = demo_config(dir.path());
+    cfg.auth.mode = AuthMode::None;
+    cfg.auth.guests = true;
+    assert!(cfg.validate().is_err());
+}
+
 #[tokio::test]
 async fn proxy_auth_requires_header() {
     let dir = tempfile::tempdir().unwrap();

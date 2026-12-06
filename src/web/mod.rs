@@ -114,9 +114,12 @@ fn escape_html(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
-fn render_login(error: Option<&str>) -> Html<String> {
+fn render_login(cfg: &crate::config::Config, error: Option<&str>) -> Html<String> {
     let msg = error.map(|e| format!("<p class=\"login-error\">{}</p>", escape_html(e))).unwrap_or_default();
-    Html(LOGIN_HTML.replace("{{error}}", &msg))
+    // Guest mode: signing in is optional, so offer the way back.
+    let guest =
+        if cfg.auth.guests { "<p class=\"login-guest\"><a href=\"/\">Search without signing in</a></p>" } else { "" };
+    Html(LOGIN_HTML.replace("{{error}}", &msg).replace("{{guest}}", guest))
 }
 
 async fn login_page(State(state): State<SharedState>) -> Response {
@@ -125,12 +128,15 @@ async fn login_page(State(state): State<SharedState>) -> Response {
         return Redirect::to("/").into_response();
     }
     if auth::password_hash(&cfg).is_none() {
-        return render_login(Some(
+        return render_login(
+            &cfg,
+            Some(
             "No password is set. Run `gumshoe hash-password`, put the result in GUMSHOE_PASSWORD_HASH, and restart.",
-        ))
+        ),
+        )
         .into_response();
     }
-    render_login(None).into_response()
+    render_login(&cfg, None).into_response()
 }
 
 #[derive(Deserialize)]
@@ -147,7 +153,7 @@ async fn login_submit(State(state): State<SharedState>, Form(form): Form<LoginFo
     if !ok {
         // Slow down guessing. Single-user app: a fixed delay is enough.
         tokio::time::sleep(Duration::from_secs(1)).await;
-        return (StatusCode::UNAUTHORIZED, render_login(Some("Wrong password."))).into_response();
+        return (StatusCode::UNAUTHORIZED, render_login(&cfg, Some("Wrong password."))).into_response();
     }
     let ttl = Duration::from_secs(cfg.auth.session_ttl_hours.max(1) * 3600);
     let token = state.sessions.create(ttl);

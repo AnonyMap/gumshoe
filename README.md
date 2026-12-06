@@ -19,6 +19,7 @@ A self-hosted search engine for your own AI server. It searches several engines 
 - **SOUL.md**: ships a search-tuned SOUL for Hermes, editable in Settings, delivered to each instance as a file or a system prompt.
 - **Incognito**: no history, no saved answers, no query in URLs, optional "tunnel required" and "local models only" rules, and a throwaway Hermes behind a fail-closed egress gateway. Details and limits: [docs/PRIVACY.md](docs/PRIVACY.md).
 - **WireGuard per search**: upload configs from your VPN provider; each runs in a rootless userspace client (wireproxy). SOCKS5/HTTP proxies work too.
+- **Guest mode**: let others search without a password while only you can change settings, SOUL.md, tunnels or Hermes; guest searches are never recorded. See [docs/DEPLOY.md](docs/DEPLOY.md#guest-mode-search-without-a-password).
 - **Light, dark or automatic theme**; incognito switches the page to violet in either.
 - **`gumshoe doctor`** checks a deployment end to end, including that the agent really calls Gumshoe's tools.
 - **One Rust binary**, UI included (no Node, no build step), SQLite for history.

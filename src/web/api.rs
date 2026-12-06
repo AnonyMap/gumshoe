@@ -3,17 +3,18 @@
 //! Mutating routes require the `X-Gumshoe: 1` header (CSRF, see `auth`).
 //! Errors are `{"error": "<user-facing message>"}` with a 4xx/5xx status.
 
-use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::ai::{self, Deps};
+use crate::auth::Role;
 use crate::config::{Config, HermesKind, ProviderKind, TunnelConfig, TunnelKind};
 use crate::egress::gateway::GatewayRoute;
 use crate::egress::{self, ProxyTarget, wireguard};
@@ -28,12 +29,38 @@ fn error(status: StatusCode, msg: impl Into<String>) -> Response {
 }
 
 /// Everything the UI needs to render menus. Contains no secrets.
-pub async fn meta(State(st): State<SharedState>) -> Json<Value> {
+/// Who is asking (set by `auth::require_auth`). Missing only if a route was
+/// mounted without the middleware; treat that as the least privileged role.
+fn role_of(role: Option<Extension<Role>>) -> Role {
+    role.map_or(Role::Guest, |Extension(r)| r)
+}
+
+/// Guests always use the AI the admin chose (no provider/instance override)
+/// and only the modes the admin allows.
+fn apply_guest_rules(cfg: &Config, role: Role, req: &mut AnswerRequest) -> Result<(), String> {
+    if role == Role::Admin {
+        return Ok(());
+    }
+    req.provider = None;
+    req.instance = None;
+    if !cfg.auth.guest_modes.contains(&req.mode) {
+        let name = serde_json::to_value(req.mode).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+        return Err(format!("Guests can't use {name} mode here. Sign in, or pick another mode."));
+    }
+    Ok(())
+}
+
+pub async fn meta(State(st): State<SharedState>, role: Option<Extension<Role>>) -> Json<Value> {
     let c = st.config();
+    let role = role_of(role);
     Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "demo": st.demo,
         "auth_mode": c.auth.mode,
+        "role": role,
+        "guests": c.auth.guests,
+        // What a guest may use; the admin may use everything.
+        "allowed_modes": if role == Role::Guest { json!(c.auth.guest_modes) } else { json!(["results", "quick", "deep", "agent"]) },
         "default_mode": c.ui.default_mode,
         "history_enabled": c.history.enabled,
         "engines": c.engines.iter().map(|e| json!({"name": e.name, "kind": e.kind, "enabled": e.enabled})).collect::<Vec<_>>(),
@@ -55,13 +82,23 @@ pub async fn meta(State(st): State<SharedState>) -> Json<Value> {
 
 /// Non-streaming search (results only). Handy for scripts:
 /// `curl -H 'X-Gumshoe: 1' -d '{"query":"x","mode":"results"}' …/api/search`
-pub async fn search(State(st): State<SharedState>, Json(mut req): Json<AnswerRequest>) -> Response {
+pub async fn search(
+    State(st): State<SharedState>,
+    role: Option<Extension<Role>>,
+    Json(mut req): Json<AnswerRequest>,
+) -> Response {
     req.mode = Mode::Results;
     let cfg = st.config();
-    let plan = match policy::plan(&cfg, &req) {
+    let role = role_of(role);
+    if let Err(msg) = apply_guest_rules(&cfg, role, &mut req) {
+        return error(StatusCode::FORBIDDEN, msg);
+    }
+    let mut plan = match policy::plan(&cfg, &req) {
         Ok(p) => p,
         Err(msg) => return error(StatusCode::BAD_REQUEST, msg),
     };
+    // Guests never write to the admin's history (Plan::record is the gate).
+    plan.record &= role == Role::Admin;
     let route = match st.egress.route(&cfg, &plan.route_name).await {
         Ok(r) => r,
         Err(e) => return error(StatusCode::BAD_GATEWAY, format!("route {}: {e}", plan.route_name)),
@@ -80,12 +117,22 @@ pub async fn search(State(st): State<SharedState>, Json(mut req): Json<AnswerReq
 }
 
 /// Streaming search + answer as Server-Sent Events (see `ai::AnswerEvent`).
-pub async fn answer(State(st): State<SharedState>, Json(req): Json<AnswerRequest>) -> Response {
+pub async fn answer(
+    State(st): State<SharedState>,
+    role: Option<Extension<Role>>,
+    Json(mut req): Json<AnswerRequest>,
+) -> Response {
     let cfg = st.config();
-    let plan = match policy::plan(&cfg, &req) {
+    let role = role_of(role);
+    if let Err(msg) = apply_guest_rules(&cfg, role, &mut req) {
+        return error(StatusCode::FORBIDDEN, msg);
+    }
+    let mut plan = match policy::plan(&cfg, &req) {
         Ok(p) => p,
         Err(msg) => return error(StatusCode::BAD_REQUEST, msg),
     };
+    // Guests never write to the admin's history (Plan::record is the gate).
+    plan.record &= role == Role::Admin;
     let (tx, rx) = tokio::sync::mpsc::channel(64);
     let state = st.clone();
     tokio::spawn(async move {
@@ -309,8 +356,9 @@ pub async fn tunnel_test(State(st): State<SharedState>, Path(name): Path<String>
 
 /// Live status: the header pill and Settings → Status poll this.
 /// Cheap (no model calls); `POST /api/doctor` runs the full checks.
-pub async fn status(State(st): State<SharedState>) -> Json<Value> {
+pub async fn status(State(st): State<SharedState>, role: Option<Extension<Role>>) -> Json<Value> {
     let cfg = st.config();
+    let guest = role_of(role) == Role::Guest;
     let gateway = match st.gateway.as_ref().map(|g| g.current()) {
         None => json!({"state": "disabled"}),
         Some(GatewayRoute::Closed) => json!({"state": "closed"}),
@@ -342,6 +390,17 @@ pub async fn status(State(st): State<SharedState>) -> Json<Value> {
             "model": model,
         })
     });
+    if guest {
+        // Enough for the status light; no URLs, error details or tunnel state.
+        let hermes: Vec<Value> = hermes
+            .iter()
+            .map(|h| {
+                json!({"name": h.name, "ephemeral": h.ephemeral, "reachable": h.reachable,
+                       "key_ok": h.key_ok, "model": h.model, "model_loaded": h.model_loaded, "detail": ""})
+            })
+            .collect();
+        return Json(json!({"ai": ai, "hermes": hermes}));
+    }
     Json(json!({
         "ai": ai,
         "agent_instance": cfg.agent.default_instance,

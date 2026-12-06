@@ -13,6 +13,15 @@
 //!
 //! Exempt routes: `/login`, `/healthz`, `/assets/*`, `/opensearch.xml`, and
 //! `/mcp` (which has its own bearer tokens).
+//!
+//! Roles: a signed-in user (or anyone in `none` mode) is the **admin**. With
+//! `auth.guests = true`, everyone else is a **guest**: they can search and
+//! read answers, nothing more. Guest access is an allowlist
+//! ([`guest_allowed`]), so a new route is admin-only unless added there on
+//! purpose. Guests can't change settings, SOUL.md, tunnels or Hermes; their
+//! searches are never recorded and always use the admin's chosen AI.
+//! (Hermes itself can't be reprogrammed from a chat either: the managed config
+//! has no file, terminal, memory or skills tools — `hermes/managed.rs`.)
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -107,6 +116,36 @@ fn exempt(path: &str) -> bool {
         || path.starts_with("/assets/")
 }
 
+/// Who is making a request. Handlers read it from request extensions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Admin,
+    Guest,
+}
+
+/// Admin if authenticated; guest if guest mode is on; otherwise nobody.
+pub fn role(state: &SharedState, cfg: &Config, headers: &HeaderMap) -> Option<Role> {
+    if is_authenticated(state, cfg, headers) {
+        Some(Role::Admin)
+    } else if cfg.auth.guests {
+        Some(Role::Guest)
+    } else {
+        None
+    }
+}
+
+/// The complete list of what guests may do. Everything else is admin-only.
+pub fn guest_allowed(method: &Method, path: &str) -> bool {
+    match *method {
+        Method::GET | Method::HEAD => {
+            matches!(path, "/" | "/search" | "/incognito" | "/api/meta" | "/api/status")
+        }
+        Method::POST => matches!(path, "/api/search" | "/api/answer"),
+        _ => false,
+    }
+}
+
 /// Is this request authenticated under the configured mode?
 pub fn is_authenticated(state: &SharedState, cfg: &Config, headers: &HeaderMap) -> bool {
     match cfg.auth.mode {
@@ -128,7 +167,19 @@ pub async fn require_auth(State(state): State<SharedState>, req: Request, next: 
     let cfg = state.config();
     let is_api = path.starts_with("/api/");
 
-    if !is_authenticated(&state, &cfg, req.headers()) {
+    let role = role(&state, &cfg, req.headers());
+    if role == Some(Role::Guest) && !guest_allowed(req.method(), &path) {
+        return if is_api {
+            (
+                StatusCode::FORBIDDEN,
+                axum::Json(serde_json::json!({"error": "sign in to do that (guests can only search)"})),
+            )
+                .into_response()
+        } else {
+            Redirect::to("/login").into_response()
+        };
+    }
+    let Some(role) = role else {
         return if is_api {
             (StatusCode::UNAUTHORIZED, axum::Json(serde_json::json!({"error": "not logged in"}))).into_response()
         } else if cfg.auth.mode == AuthMode::Proxy {
@@ -136,7 +187,7 @@ pub async fn require_auth(State(state): State<SharedState>, req: Request, next: 
         } else {
             Redirect::to("/login").into_response()
         };
-    }
+    };
 
     let mutating = !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
     if is_api && mutating && req.headers().get("x-gumshoe").and_then(|v| v.to_str().ok()) != Some("1") {
@@ -146,6 +197,8 @@ pub async fn require_auth(State(state): State<SharedState>, req: Request, next: 
         )
             .into_response();
     }
+    let mut req = req;
+    req.extensions_mut().insert(role);
     next.run(req).await
 }
 

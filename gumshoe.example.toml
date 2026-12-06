@@ -24,6 +24,12 @@ mode = "password"
 password_hash_env = "GUMSHOE_PASSWORD_HASH"
 proxy_user_header = "Remote-User"
 session_ttl_hours = 168
+# Guest mode: anyone who isn't signed in can search and read answers, and do
+# nothing else: no Settings, SOUL.md, tunnels, Hermes, history or saved
+# answers, and their searches are never recorded. Whoever signs in is the
+# admin. Needs mode = "password" or "proxy". Also: Settings → Privacy → Guests.
+guests = false
+guest_modes = ["results", "quick", "deep", "agent"]
 
 [ui]
 # Mode the search page opens in: results | quick | deep | agent

@@ -127,6 +127,13 @@ pub struct AuthConfig {
     pub proxy_user_header: String,
     /// How long a login session lasts.
     pub session_ttl_hours: u64,
+    /// Guest mode: visitors who are not signed in can search, and do nothing
+    /// else (see `auth::guest_allowed`). Needs `password` or `proxy` mode;
+    /// whoever signs in is the admin.
+    pub guests: bool,
+    /// Answer modes guests may use (`results`, `quick`, `deep`, `agent`).
+    /// Deep and Agent take the most GPU time.
+    pub guest_modes: Vec<crate::policy::Mode>,
 }
 
 impl Default for AuthConfig {
@@ -137,6 +144,13 @@ impl Default for AuthConfig {
             password_hash_env: Some("GUMSHOE_PASSWORD_HASH".into()),
             proxy_user_header: "Remote-User".into(),
             session_ttl_hours: 24 * 7,
+            guests: false,
+            guest_modes: vec![
+                crate::policy::Mode::Results,
+                crate::policy::Mode::Quick,
+                crate::policy::Mode::Deep,
+                crate::policy::Mode::Agent,
+            ],
         }
     }
 }
@@ -615,6 +629,12 @@ impl Config {
 
     /// Structural checks that serde cannot express.
     pub fn validate(&self) -> anyhow::Result<()> {
+        if self.auth.guests && self.auth.mode == AuthMode::None {
+            anyhow::bail!(
+                "auth.guests needs auth.mode = \"password\" or \"proxy\": with no login everyone is already admin, \
+                 so there would be no one to restrict"
+            );
+        }
         fn unique<'a>(what: &str, names: impl Iterator<Item = &'a str>) -> anyhow::Result<()> {
             let mut seen = HashSet::new();
             for n in names {
