@@ -955,9 +955,10 @@ impl Config {
 /// user on the host (see `install.sh`, "Data directory ownership").
 pub fn permission_hint(e: &std::io::Error) -> &'static str {
     if e.kind() == std::io::ErrorKind::PermissionDenied {
-        ". Gumshoe runs as uid 10001 and must own its data directory. On the host, in the gumshoe folder: \
-         `podman unshare chown -R 10001:10001 deploy/data` (rootless Podman) or \
-         `sudo chown -R 10001:10001 deploy/data` (Docker or rootful Podman), then restart the gumshoe container"
+        ". Gumshoe runs as uid 10001 and must own its data directory. On the host, in the gumshoe folder, \
+         rerun ./install.sh (it fixes the ownership), or run: podman run --rm --user 0 --entrypoint chown \
+         -v \"$PWD/deploy/data:/data:z\" localhost/gumshoe:latest -R 10001:10001 /data (docker instead of podman \
+         if you use Docker), then restart the gumshoe container"
     } else {
         ""
     }
@@ -1118,7 +1119,8 @@ mod tests {
     #[test]
     fn permission_errors_say_how_to_fix_ownership() {
         let e = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
-        assert!(permission_hint(&e).contains("chown -R 10001:10001 deploy/data"));
+        let hint = permission_hint(&e);
+        assert!(hint.contains("rerun ./install.sh") && hint.contains("-R 10001:10001 /data"), "{hint}");
         assert_eq!(permission_hint(&std::io::Error::from(std::io::ErrorKind::NotFound)), "");
     }
 }

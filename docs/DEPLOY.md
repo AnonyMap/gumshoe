@@ -92,11 +92,16 @@ Options (Settings → Privacy → Password, or `[auth]` in `gumshoe.toml`):
 That is the file system, not the password: Gumshoe (uid 10001 in its container) can't write its data directory. On the host, in the gumshoe folder:
 
 ```sh
-podman unshare chown -R 10001:10001 deploy/data   # rootless Podman (compose or Quadlet)
-sudo chown -R 10001:10001 deploy/data             # Docker or rootful Podman
+git pull && ./install.sh
 ```
 
-then restart the `gumshoe` container. With Quadlet, make sure `gumshoe.container` has no `UserNS=keep-id` line (older copies did). `gumshoe doctor` shows the same check as "data directory".
+It gives `deploy/data` to uid 10001 from inside a container of your engine, so the uid mapping matches the real Gumshoe container (a plain `chown` on the host is wrong for rootless Podman and rootless Docker). By hand:
+
+```sh
+podman run --rm --user 0 --entrypoint chown -v "$PWD/deploy/data:/data:z" localhost/gumshoe:latest -R 10001:10001 /data
+```
+
+(`docker` instead of `podman` if you use Docker), then restart the `gumshoe` container. With Quadlet, make sure `gumshoe.container` has no `UserNS=keep-id` line (older copies did). `gumshoe doctor` shows the same check as "data directory".
 
 ## Add it to your browser
 

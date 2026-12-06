@@ -156,17 +156,16 @@ if [[ $SKIP_BUILD == 0 ]]; then
 fi
 $ENGINE image inspect "$IMAGE" >/dev/null 2>&1 || die "image $IMAGE missing (drop --skip-build)"
 
-# Gumshoe runs as uid 10001; give it the data directory.
+# Gumshoe runs as uid 10001; give it the data directory. Do the chown inside
+# a container of the same engine, so the uid is mapped exactly the way the
+# real Gumshoe container sees it: plain `chown 10001` on the host is wrong for
+# rootless Podman and rootless Docker (their uid 10001 is a different host uid).
 step "Data directory ownership"
-if [[ $ENGINE == podman && $(id -u) != 0 ]]; then
-  podman unshare chown -R 10001:10001 "$DEPLOY/data"
-elif [[ $(id -u) == 0 ]]; then
-  chown -R 10001:10001 "$DEPLOY/data"
-elif sudo -n true 2>/dev/null; then
-  sudo chown -R 10001:10001 "$DEPLOY/data"
-else
-  die "run: sudo chown -R 10001:10001 $DEPLOY/data   then re-run this script"
-fi
+$ENGINE run --rm --user 0 --entrypoint chown -v "$DEPLOY/data:/data:z" "$IMAGE" -R 10001:10001 /data \
+  || die "could not give deploy/data to Gumshoe's user (uid 10001 in the container)"
+# Check it the same way Gumshoe will use it.
+$ENGINE run --rm --entrypoint /bin/sh -v "$DEPLOY/data:/data:z" "$IMAGE" -c 'touch /data/.write-test && rm /data/.write-test' \
+  || die "deploy/data is still not writable by Gumshoe (uid 10001); check SELinux labels and the engine's user namespace"
 
 run_gumshoe() { $ENGINE run --rm -i -v "$DEPLOY/data:/data:z" "$IMAGE" "$@"; }
 

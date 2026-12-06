@@ -112,9 +112,8 @@ cd gumshoe && git pull && ./install.sh   # recreates containers whose definition
 
 | Doctor says | Do |
 |---|---|
-| `data directory … not writable` | `podman unshare chown -R 10001:10001 deploy/data` (rootless Podman) or `sudo chown -R 10001:10001 deploy/data` |
 | `login: no password hash` | `./install.sh --password '...'` |
-| `data directory ... not writable`, or Settings say "Permission denied" when saving | `podman unshare chown -R 10001:10001 deploy/data` (rootless Podman) or `sudo chown -R 10001:10001 deploy/data`, then restart `gumshoe`. With Quadlet, remove any `UserNS=keep-id` line from `gumshoe.container`. |
+| `data directory ... not writable`, or Settings say "Permission denied" when saving | `git pull && ./install.sh` (it fixes the ownership from inside a container, so the uid mapping is right for rootless Podman/Docker too). With Quadlet, also remove any `UserNS=keep-id` line from `~/.config/containers/systemd/gumshoe.container`, `systemctl --user daemon-reload`, and restart `gumshoe`. |
 | `model …: error sending request` | Model server down, wrong port, or listening on 127.0.0.1 only. It must listen on `0.0.0.0`. |
 | `hermes … API: not reachable` | `podman logs gumshoe-hermes`; the first boot can take a minute. |
 | `hermes … agent: answered without calling any tool` | The model lacks tool calling (llama.cpp: add `--jinja`; or pick a model trained for tools). |
