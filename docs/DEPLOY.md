@@ -63,6 +63,23 @@ Then run `./install.sh --public-url https://search.example.com`, so cookies get 
 
 Set `[auth] mode = "proxy"` (or `--auth proxy` via `gumshoe init-config`) and let Authelia/Authentik authenticate with forward-auth. Gumshoe then requires the `Remote-User` header on every request, so make sure Gumshoe is only reachable through the proxy.
 
+### Guest mode (search without a password)
+
+Run `./install.sh --password '...' --guests`, or turn on Settings → Privacy → Guests. Anyone who reaches Gumshoe can then search and read answers without signing in, and that is all they can do:
+
+| Guests can | Guests can't |
+|---|---|
+| Search in the modes you allow (Settings → Privacy → Guests) | Open Settings, or read or change any setting |
+| Use incognito and pick a route you set up | Change SOUL.md, Hermes, models, engines or tunnels |
+| See the AI status light | See history or saved answers, or save answers |
+| | Choose a different AI than the one you picked |
+
+Their searches are never recorded. Whoever signs in with the password is the admin and has everything. The server enforces this with an allowlist (`src/auth.rs`), so anything new is admin-only by default.
+
+Hermes can't be reprogrammed by a guest through a chat either: Gumshoe's Hermes has no file, terminal, memory or skills tools (only Gumshoe's `web_search` and `fetch_page`), so a conversation can't change its files, instructions or what it remembers.
+
+Guest mode needs a login for the admin, so it doesn't combine with `--no-password`.
+
 ## Add it to your browser
 
 Use the browser's "add search engine" option (Gumshoe advertises OpenSearch), or add `https://search.example.com/search?q=%s`. For private windows, bookmark `/incognito`.

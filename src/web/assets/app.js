@@ -461,7 +461,8 @@ function handleEvent(ev) {
       setStatus('');
       if (S.current.answer.trim()) {
         $('answer-tools').hidden = false;
-        $('save-btn').hidden = S.incognito; // PRIVACY: nothing to save in incognito
+        // PRIVACY: nothing to save in incognito. Guests can't save at all.
+        $('save-btn').hidden = S.incognito || S.meta.role === 'guest';
       }
       break;
     case 'error':
@@ -777,6 +778,24 @@ function defaultModeField() {
     el('p', { class: 'form-help', text: 'The mode Gumshoe opens in, on every device. Picking another mode on the search page lasts until you reload. Light or dark colours are set per browser with the button at the top right.' }));
 }
 
+/** Guest mode: who may use Gumshoe without signing in, and for what. */
+function guestSettings() {
+  const a = S.settings.auth;
+  const noLogin = a.mode === 'none';
+  const modes = el('div', { class: 'row' }, ...Object.keys(MODE_HINTS).map((m) => el('label', {},
+    el('input', { type: 'checkbox', checked: a.guest_modes.includes(m), disabled: noLogin,
+      onchange: (e) => { a.guest_modes = a.guest_modes.filter((x) => x !== m); if (e.target.checked) a.guest_modes.push(m); } }),
+    ` ${MODE_HINTS[m].split(':')[0]}`)));
+  return el('div', {},
+    el('h3', { text: 'Guests' }),
+    el('label', { class: 'field' }, el('span', { text: 'Anyone can search without signing in' }),
+      el('input', { type: 'checkbox', checked: a.guests, disabled: noLogin, onchange: (e) => (a.guests = e.target.checked) })),
+    el('div', { class: 'field' }, el('span', { text: 'Guests may use' }), modes),
+    el('p', { class: 'form-help', text: noLogin
+      ? 'Guest mode needs a login: with no password everyone can change everything. Set a password (install.sh --password) first.'
+      : 'Guests search and read answers only. They can\'t open Settings, change SOUL.md, tunnels or Hermes, or see history and saved answers, and their searches are never recorded. Answers use the AI you chose here. Deep dive and Agent take the most GPU time.' }));
+}
+
 /* Tabs: [name, render, levels]. Simple shows the everyday choices; Advanced
    adds every field, API keys, and the raw configuration. */
 const TABS = [
@@ -825,6 +844,7 @@ const TABS = [
       el('label', { class: 'field' }, el('span', { text: 'Normal-mode route' }), sel(S.settings.egress.default_route, (v) => (S.settings.egress.default_route = v || 'direct'), false)),
       el('label', { class: 'field' }, el('span', { text: 'Keep search history' }),
         el('input', { type: 'checkbox', checked: S.settings.history.enabled, onchange: (e) => (S.settings.history.enabled = e.target.checked) })),
+      guestSettings(),
       S.settingsLevel === 'advanced' ? el('p', { class: 'form-help', text: 'The incognito gateway (which routes the throwaway Hermes\'s own traffic) is configured in gumshoe.toml under [gateway] and needs a restart to change.' }) : null,
       saveButton());
   }, ['simple', 'advanced']],
@@ -1049,10 +1069,30 @@ async function reloadMeta() {
   fillPickers();
 }
 
+/** Guests (auth.guests) can only search: hide what they can't use. The
+ *  server enforces all of this; the UI just doesn't offer dead ends. */
+function applyRole() {
+  const guest = S.meta.role === 'guest';
+  ['history-btn', 'saved-btn', 'settings-btn'].forEach((id) => ($(id).hidden = guest));
+  $('sign-in').href = `${BASE}/login`;
+  $('sign-in').hidden = !guest;
+  $('sign-out').action = `${BASE}/logout`;
+  // Sign out only makes sense with the built-in password login.
+  $('sign-out').hidden = guest || S.meta.auth_mode !== 'password' || S.meta.demo;
+  const allowed = S.meta.allowed_modes || [];
+  document.querySelectorAll('input[name="mode"]').forEach((r) => {
+    r.disabled = !allowed.includes(r.value);
+    r.closest('label').hidden = r.disabled;
+  });
+}
+
 async function init() {
   try { await reloadMeta(); } catch (e) { addNotice(e.message, true); return; }
   $('demo-banner').hidden = !S.meta.demo;
-  selectMode(S.meta.default_mode || 'quick'); // the configured default, every time
+  applyRole();
+  const allowed = S.meta.allowed_modes || [];
+  const start = allowed.includes(S.meta.default_mode) ? S.meta.default_mode : allowed[0];
+  selectMode(start || 'quick'); // the configured default, every time
   applyTheme(currentTheme());
   $('theme-btn').addEventListener('click', () => applyTheme(THEMES[(THEMES.indexOf(currentTheme()) + 1) % THEMES.length]));
   const startIncognito = location.pathname.replace(/\/$/, '').endsWith('/incognito');
@@ -1071,7 +1111,8 @@ async function init() {
   $('copy-btn').addEventListener('click', copyAnswer);
   document.querySelectorAll('[data-drawer]').forEach((b) => b.addEventListener('click', () => openDrawer(b.dataset.drawer)));
   $('drawer-close').addEventListener('click', closeDrawer);
-  $('ai-pill').addEventListener('click', () => openDrawer('settings', 'Status'));
+  // Guests can't open Settings; the light's tooltip still says what's up.
+  $('ai-pill').addEventListener('click', () => { if (S.meta.role !== 'guest') openDrawer('settings', 'Status'); });
   refreshStatus();
   $('scrim').addEventListener('click', closeDrawer); // click outside the panel closes it
   $('brand').addEventListener('click', (e) => { e.preventDefault(); history.replaceState(null, '', S.incognito ? `${BASE}/incognito` : `${BASE}/`); goHome(); });

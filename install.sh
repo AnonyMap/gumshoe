@@ -14,7 +14,7 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 DEPLOY="$ROOT/deploy"
 IMAGE="localhost/gumshoe:latest"
 
-MODEL_URL="" MODEL="" MODEL_KEY="" PASSWORD="${GUMSHOE_PASSWORD:-}" NO_PASSWORD=0
+MODEL_URL="" MODEL="" MODEL_KEY="" PASSWORD="${GUMSHOE_PASSWORD:-}" NO_PASSWORD=0 GUESTS=0
 PUBLIC_URL="" PORT="" LISTEN="" CONTEXT="" DEFAULT_MODE="" ENGINE="" SKIP_BUILD=0 NO_START=0
 DOCTOR_ONLY=0 SEARXNG=0 CLOUD_MODEL=0
 
@@ -34,6 +34,9 @@ Model (needed on the first install):
 Access:
   --password PASS       Login password (or set GUMSHOE_PASSWORD). Prompted on a TTY.
   --no-password         No login at all (trusted LAN only).
+  --guests              Guest mode: anyone can search without signing in, but
+                        only the password holder can change settings, SOUL.md,
+                        tunnels or Hermes, or see history.
   --public-url URL      Address behind your reverse proxy, e.g. https://search.example.com
   --listen ADDR         Host address to publish on (default 127.0.0.1).
   --port PORT           Host port (default 8080).
@@ -58,6 +61,7 @@ while [[ $# -gt 0 ]]; do
     --context-length) CONTEXT="$2"; shift 2 ;;
     --password) PASSWORD="$2"; shift 2 ;;
     --no-password) NO_PASSWORD=1; shift ;;
+    --guests) GUESTS=1; shift ;;
     --public-url) PUBLIC_URL="$2"; shift 2 ;;
     --listen) LISTEN="$2"; shift 2 ;;
     --port) PORT="$2"; shift 2 ;;
@@ -71,6 +75,7 @@ while [[ $# -gt 0 ]]; do
     *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
 done
+[[ $GUESTS == 1 && $NO_PASSWORD == 1 ]] && { echo "--guests needs a password for the admin (drop --no-password)" >&2; exit 1; }
 
 step() { printf '\n==> %s\n' "$*"; }
 die() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
@@ -210,6 +215,7 @@ args=()
 [[ -n "$DEFAULT_MODE" ]] && args+=(--default-mode "$DEFAULT_MODE")
 [[ $NO_PASSWORD == 1 ]] && args+=(--auth none)
 [[ $NO_PASSWORD == 0 && -n "$PASSWORD" ]] && args+=(--auth password)
+[[ $GUESTS == 1 ]] && args+=(--guests true)
 key_env=()
 [[ -n "$MODEL_KEY" ]] && key_env=(-e "MODEL_API_KEY=$MODEL_KEY")
 # init-config also writes data/hermes-seed*/ (the Hermes containers mount them).

@@ -479,3 +479,7 @@ input.filter { flex: 1; min-width: 12rem; padding: 0.4rem 0.6rem; border: 1px so
 .health .state.fail, .health .state.down { color: var(--danger); }
 .health .what { font-weight: 600; }
 .health .why { grid-column: 2; color: var(--muted); font-size: var(--s-1); overflow-wrap: anywhere; }
+
+/* Guest mode header: Sign in link and Sign out form sit among the buttons. */
+.sign-out { margin: 0; }
+a.btn { text-decoration: none; display: inline-flex; align-items: center; }

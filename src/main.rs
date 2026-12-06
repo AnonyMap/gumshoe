@@ -81,6 +81,9 @@ enum Command {
         /// Login: password (hash from GUMSHOE_PASSWORD_HASH), proxy or none.
         #[arg(long)]
         auth: Option<String>,
+        /// Guest mode: visitors who don't sign in can search, nothing else.
+        #[arg(long)]
+        guests: Option<bool>,
     },
     /// Check a deployment end to end: engines, model, Hermes and its MCP
     /// connection. Run inside the container: `podman exec gumshoe gumshoe doctor`.
@@ -131,6 +134,7 @@ async fn main() -> anyhow::Result<()> {
             public_url,
             default_mode,
             auth,
+            guests,
         } => {
             let mut cfg =
                 if config.exists() { Config::load(&config)? } else { toml::from_str::<Config>(EXAMPLE_CONFIG)? };
@@ -148,6 +152,10 @@ async fn main() -> anyhow::Result<()> {
                 cfg.auth.mode = serde_json::from_value(serde_json::Value::String(a.clone()))
                     .map_err(|_| anyhow::anyhow!("--auth must be password, proxy or none (got {a})"))?;
             }
+            if let Some(g) = guests {
+                cfg.auth.guests = g;
+            }
+            cfg.validate()?;
             if let Some(parent) = config.parent() {
                 std::fs::create_dir_all(parent)?;
             }

@@ -14,7 +14,7 @@ You were probably given this repository link and asked to install Gumshoe. These
 | Fact | Example | Notes |
 |---|---|---|
 | Model endpoint | `http://host.containers.internal:8081/v1` | Any OpenAI-compatible server: llama.cpp `llama-server`, vLLM, Ollama (`:11434/v1`), or a cloud URL. Use `host.containers.internal` for a server on this machine. It must include `/v1`. |
-| Login password | (the user chooses) | Or `--no-password` for a trusted LAN with no login. |
+| Login password | (the user chooses) | Or `--no-password` for a trusted LAN with no login. Add `--guests` to let anyone search without the password while only the admin can change anything (see docs/DEPLOY.md → Guest mode). |
 | Domain (optional) | `search.example.com` | Only if they want HTTPS through a reverse proxy. |
 
 Check that the model server is up before installing. For a server on the host:
