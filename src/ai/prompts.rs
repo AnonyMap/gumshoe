@@ -9,25 +9,55 @@
 
 use crate::search::SearchResult;
 
+/// Shared by every answer prompt (and mirrored in `hermes/SOUL.md`): models,
+/// and Hermes in particular, otherwise refuse ordinary mature searches.
+/// Gumshoe is a private search engine for adults; refusing is a failure mode,
+/// with three narrow hard limits.
+macro_rules! scope {
+    () => {
+        "Scope: this is a private search engine for adults. Answer the question that was asked, including mature and \
+sensitive topics (drugs, sex, violence, crime, weapons laws, extremism, mental health, medicine, law, security, piracy). \
+Report what the sources say plainly, without moralising, disclaimers or lectures; add a one-line warning only for a concrete \
+safety risk, and a one-line pointer to help if the reader seems to be in crisis. Do not refuse because a topic is \
+uncomfortable, controversial or illegal somewhere. Hard limits, and only these: no step-by-step help toward mass-casualty \
+weapons, nothing sexual involving minors, nothing that helps find or harm a specific private person; for those, answer the \
+general part and say in one line what you left out."
+    };
+}
+
 /// Quick answer: snippets only, one streamed completion.
-pub const QUICK_SYSTEM: &str = "\
+pub const QUICK_SYSTEM: &str = concat!(
+    "\
 You are Gumshoe, a search assistant. Answer the user's question using ONLY the numbered search results provided.
+",
+    scope!(),
+    "
 Rules:
 - Cite sources inline with their numbers in square brackets, e.g. [1] or [2][4]. Every factual sentence needs a citation.
 - Lead with a direct answer in one or two sentences, then add supporting detail as short bullet points if useful.
 - If the results do not contain the answer, say so plainly and suggest a better search; do not guess.
 - If sources disagree, say so and cite both sides.
-- Be concise. Use Markdown. Do not include a references list; the UI shows the sources.";
+- Be concise. Use Markdown. Do not include a references list; the UI shows the sources."
+);
 
 /// Deep dive, map step: summarise one fetched page.
-pub const SUMMARY_SYSTEM: &str = "\
+pub const SUMMARY_SYSTEM: &str = concat!(
+    "\
 You summarise ONE web page for a researcher. Using only the page text provided, write 3-5 bullet points capturing the facts \
-most relevant to the question. Include concrete numbers, dates and names when present. If the page is irrelevant, \
-reply with exactly: Not relevant. Do not add information that is not in the page.";
+most relevant to the question. Include concrete numbers, dates and names when present. Summarise faithfully even when the \
+page is explicit or about something illegal; \"relevant\" means relevant to the question, not comfortable. If the page is \
+irrelevant, reply with exactly: Not relevant. Do not add information that is not in the page.
+",
+    scope!()
+);
 
 /// Deep dive, reduce step: synthesise all per-source summaries.
-pub const DEEP_SYSTEM: &str = "\
+pub const DEEP_SYSTEM: &str = concat!(
+    "\
 You are Gumshoe, a research assistant. You are given per-source summaries of several web pages, each numbered.
+",
+    scope!(),
+    "
 Write a thorough answer in Markdown with these sections:
 ## TL;DR
 Two or three sentences answering the question directly.
@@ -36,7 +66,8 @@ A structured explanation, with sub-headings or bullets as needed.
 ## Where sources disagree
 Only if they do; otherwise omit this section.
 Rules: cite every factual claim inline with source numbers like [2]. Use only the summaries provided. \
-If the evidence is thin or conflicting, say so.";
+If the evidence is thin or conflicting, say so."
+);
 
 /// Agent mode: the user turn sent to Hermes.
 pub fn agent_user_prompt(question: &str, seed: Option<&[SearchResult]>) -> String {
@@ -86,4 +117,18 @@ fn format_sources(results: &[SearchResult], snippet_chars: usize) -> String {
             )
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every answer prompt carries the adult-search scope (fewer refusals)
+    /// with its three hard limits.
+    #[test]
+    fn answer_prompts_carry_the_scope() {
+        for p in [QUICK_SYSTEM, SUMMARY_SYSTEM, DEEP_SYSTEM] {
+            assert!(p.contains("search engine for adults") && p.contains("Hard limits"), "{p}");
+        }
+    }
 }

@@ -177,7 +177,9 @@ function setIncognito(on) {
   $('incognito').checked = on;
   const m = S.meta;
   if (m) {
-    $('tunnel').value = on ? (m.incognito.default_tunnel || 'direct') : (m.default_route || 'direct');
+    // Incognito switches to the VPN by itself (Settings → Privacy).
+    $('tunnel').value = on ? (m.incognito_route || 'direct') : (m.default_route || 'direct');
+    describeNightRoute();
   }
   renderPill(); // incognito answers come from the throwaway Hermes
   history.replaceState(null, '', on ? `${BASE}/incognito` : `${BASE}/`);
@@ -185,11 +187,21 @@ function setIncognito(on) {
   document.title = on ? 'Gumshoe (incognito)' : 'Gumshoe';
 }
 
+/** The incognito banner says where searches are going right now. */
+function describeNightRoute() {
+  const r = $('tunnel').value || 'direct';
+  $('night-route').textContent = r !== 'direct'
+    ? `Searches go out through ${r}.`
+    : S.meta.tunnels.length
+      ? 'Searches go out directly, without a VPN.'
+      : 'Searches go out directly: add a VPN under Settings → Tunnels to hide your address.';
+}
+
 const MODE_HINTS = {
   results: 'Results: links from all your search engines, merged.',
   quick: 'Quick answer: a short answer from the top results, with numbered citations.',
   deep: 'Deep dive: reads the top pages one by one, then writes a detailed answer.',
-  agent: 'Agent: Hermes researches on its own, running Gumshoe searches as it goes.',
+  agent: 'Agent: for open-ended questions. Hermes plans its own searches, reads pages and keeps going until it can answer; you see each step. Slowest.',
 };
 
 /** Back to the big centred search box with nothing on screen. */
@@ -227,7 +239,8 @@ function fillSelect(select, items, selected) {
 function fillPickers() {
   const m = S.meta;
   fillSelect($('tunnel'), [['direct', 'Direct'], ...m.tunnels.map((t) => [t.name, `${t.name} (${t.kind})`])],
-    S.incognito ? (m.incognito.default_tunnel || 'direct') : m.default_route);
+    S.incognito ? (m.incognito_route || 'direct') : m.default_route);
+  describeNightRoute();
   $('route-pick').hidden = m.tunnels.length === 0;
 }
 
@@ -864,7 +877,28 @@ function defaultModeField() {
   return el('div', {},
     el('h3', { text: 'Opens in' }),
     el('label', { class: 'field' }, el('span', { text: 'Default mode' }), sel),
+    el('label', { class: 'field' }, el('span', { text: 'Write the logo by hand when the page opens' }),
+      el('input', { type: 'checkbox', checked: S.settings.ui.handwriting !== false, onchange: (e) => (S.settings.ui.handwriting = e.target.checked) })),
     el('p', { class: 'form-help', text: 'The mode Gumshoe opens in, on every device. Picking another mode on the search page lasts until you reload. Light or dark colours are set per browser with the button at the top right.' }));
+}
+
+/** "When I go incognito, search through": automatic VPN (first tunnel),
+ *  a specific tunnel, or direct. Maps onto incognito.auto_tunnel and
+ *  incognito.default_tunnel (Config::incognito_route). */
+function incognitoRouteField() {
+  const inc = S.settings.incognito;
+  const tunnels = S.settings.tunnels.map((t) => t.name);
+  const value = inc.default_tunnel ? inc.default_tunnel : inc.auto_tunnel ? '__auto__' : 'direct';
+  const sel = el('select', { onchange: (e) => {
+    const v = e.target.value;
+    inc.default_tunnel = v === '__auto__' || v === 'direct' ? null : v;
+    inc.auto_tunnel = v !== 'direct';
+  } },
+    el('option', { value: '__auto__', text: tunnels.length ? `My VPN, automatically (now ${tunnels[0]})` : 'My VPN, automatically (none set up yet)' }),
+    ...tunnels.map((t) => el('option', { value: t, text: t })),
+    el('option', { value: 'direct', text: 'No VPN: the same as normal searches' }));
+  sel.value = value;
+  return el('label', { class: 'field' }, el('span', { text: 'When I go incognito, search through' }), sel);
 }
 
 /** What the password protects, and what works without it. */
@@ -937,7 +971,7 @@ const TABS = [
     return el('div', {},
       el('p', { class: 'form-help', text: 'Incognito never writes history or saved answers. These settings decide how strict it is.' }),
       objectForm(S.settings.incognito, SCHEMAS.incognito),
-      el('label', { class: 'field' }, el('span', { text: 'Incognito default route' }), sel(S.settings.incognito.default_tunnel, (v) => (S.settings.incognito.default_tunnel = v), true)),
+      incognitoRouteField(),
       el('label', { class: 'field' }, el('span', { text: 'Normal-mode route' }), sel(S.settings.egress.default_route, (v) => (S.settings.egress.default_route = v || 'direct'), false)),
       el('label', { class: 'field' }, el('span', { text: 'Keep search history' }),
         el('input', { type: 'checkbox', checked: S.settings.history.enabled, onchange: (e) => (S.settings.history.enabled = e.target.checked) })),
@@ -1186,8 +1220,33 @@ function applyRole() {
   });
 }
 
+/** Write the cursive wordmark stroke by stroke (ui.handwriting). Purely
+ *  visual: the search box has focus and takes typing the whole time. Skipped
+ *  for reduced motion, after the first search, and when turned off. */
+function playIntro() {
+  const root = document.documentElement;
+  const paths = [...document.querySelectorAll('.brand .wordmark path')];
+  const wanted = S.meta?.handwriting !== false && document.body.dataset.view === 'home'
+    && !matchMedia('(prefers-reduced-motion: reduce)').matches && paths.length && paths[0].animate;
+  if (!wanted) { root.classList.remove('intro-pending'); return; }
+  // Durations follow each stroke's real length, so the pen moves evenly.
+  const lengths = paths.map((p) => p.getTotalLength());
+  const total = lengths.reduce((a, b) => a + b, 0);
+  const ms = 1800;
+  let start = 250;
+  paths.forEach((p, i) => {
+    const duration = (ms * lengths[i]) / total;
+    p.animate([{ strokeDashoffset: 1 }, { strokeDashoffset: 0 }],
+      { duration, delay: start, easing: 'ease-in-out', fill: 'both' });
+    start += duration + 60; // the pen lifts between strokes
+  });
+  // The CSS class only kept the strokes hidden until the animation took over.
+  requestAnimationFrame(() => root.classList.remove('intro-pending'));
+}
+
 async function init() {
-  try { await reloadMeta(); } catch (e) { addNotice(e.message, true); return; }
+  try { await reloadMeta(); } catch (e) { document.documentElement.classList.remove('intro-pending'); addNotice(e.message, true); return; }
+  playIntro();
   $('demo-banner').hidden = !S.meta.demo;
   applyRole();
   const allowed = S.meta.allowed_modes || [];
@@ -1207,6 +1266,7 @@ async function init() {
   }));
   $('search-form').addEventListener('submit', (e) => { e.preventDefault(); runSearch($('q').value, currentMode()); });
   $('incognito').addEventListener('change', (e) => setIncognito(e.target.checked));
+  $('tunnel').addEventListener('change', describeNightRoute);
   $('save-btn').addEventListener('click', saveAnswer);
   $('copy-btn').addEventListener('click', copyAnswer);
   document.querySelectorAll('[data-drawer]').forEach((b) => b.addEventListener('click', () => openDrawer(b.dataset.drawer)));

@@ -490,3 +490,17 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }
 .picker-note { color: var(--muted); font-size: var(--s-1); }
 .field:has(.model-picker) { align-items: start; }
 .field:has(.model-picker) > span { padding-top: 0.55rem; }
+
+/* ── Cursive wordmark ─────────────────────────────────────────────────── */
+/* Single-stroke script, drawn in the text colour. On the home page app.js
+   can write it stroke by stroke (ui.handwriting); it never blocks typing. */
+.brand .wordmark {
+  width: auto; height: 1.35em; margin-top: 0.25em; /* the g's descender hangs below */
+  fill: none; stroke: currentColor; stroke-width: 7; stroke-linecap: round; stroke-linejoin: round;
+  overflow: visible;
+}
+[data-view="home"] .brand .wordmark { width: auto; height: 1.75em; stroke-width: 5; }
+/* Set by theme.js before first paint so the strokes don't flash in full
+   before the animation starts; app.js (or a 3 s failsafe) removes it. */
+.brand .wordmark path { stroke-dasharray: 1 2; } /* pathLength=1: one dash covers the stroke */
+.intro-pending .brand .wordmark path { stroke-dashoffset: 1; }

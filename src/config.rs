@@ -424,11 +424,14 @@ pub(crate) fn default_mcp_url() -> String {
 pub struct UiConfig {
     /// Mode selected when the page opens: results | quick | deep | agent.
     pub default_mode: crate::policy::Mode,
+    /// Write the "gumshoe" wordmark stroke by stroke when the page opens
+    /// (purely visual; typing works throughout). Off = drawn at once.
+    pub handwriting: bool,
 }
 
 impl Default for UiConfig {
     fn default() -> Self {
-        Self { default_mode: crate::policy::Mode::Quick }
+        Self { default_mode: crate::policy::Mode::Quick, handwriting: true }
     }
 }
 
@@ -476,6 +479,10 @@ pub struct IncognitoConfig {
     pub require_tunnel: bool,
     /// Tunnel preselected when incognito is switched on.
     pub default_tunnel: Option<String>,
+    /// With no `default_tunnel`: switching to incognito uses the first
+    /// tunnel automatically (your VPN), if there is one. `false` = incognito
+    /// searches use the direct route unless you pick a tunnel.
+    pub auto_tunnel: bool,
     /// Only providers with `local = true` may be used in incognito.
     pub require_local_models: bool,
     pub agent_policy: AgentPolicy,
@@ -486,6 +493,7 @@ impl Default for IncognitoConfig {
         Self {
             require_tunnel: false,
             default_tunnel: None,
+            auto_tunnel: true,
             require_local_models: false,
             agent_policy: AgentPolicy::EphemeralOnly,
         }
@@ -763,6 +771,18 @@ impl Config {
             }
         }
         hosts
+    }
+
+    /// The route an incognito search uses when none is picked: the chosen
+    /// `default_tunnel`, else (with `auto_tunnel`) the first tunnel, else
+    /// direct.
+    pub fn incognito_route(&self) -> String {
+        self.incognito
+            .default_tunnel
+            .clone()
+            .filter(|t| !t.is_empty())
+            .or_else(|| self.incognito.auto_tunnel.then(|| self.tunnels.first().map(|t| t.name.clone())).flatten())
+            .unwrap_or_else(|| "direct".into())
     }
 
     /// Bring older configs up to date: if Gumshoe manages a Hermes instance

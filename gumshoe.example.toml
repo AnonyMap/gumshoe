@@ -38,6 +38,8 @@ unlock_minutes = 30       # how long Settings stay unlocked at most
 [ui]
 # Mode the search page opens in: results | quick | deep | agent
 default_mode = "quick"
+# Write the "gumshoe" logo by hand when the page opens (typing works throughout).
+handwriting = true
 
 [history]
 # Normal-mode history + saved answers live in <data_dir>/gumshoe.db.
@@ -164,7 +166,8 @@ timeout_secs = 600
 
 [incognito]
 require_tunnel = false             # true = refuse incognito without a tunnel
-# default_tunnel = "mullvad-se"
+# default_tunnel = "mullvad-se"   # the tunnel incognito switches to
+auto_tunnel = true                 # no default_tunnel: use the first tunnel; false = stay direct
 require_local_models = false
 agent_policy = "ephemeral_only"    # ephemeral_only | any | disabled
 

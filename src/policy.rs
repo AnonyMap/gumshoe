@@ -78,7 +78,7 @@ pub fn plan(cfg: &Config, req: &AnswerRequest) -> Result<Plan, String> {
 
     // ── Route ────────────────────────────────────────────────────────────
     let route_name = if req.incognito {
-        nonempty(&req.tunnel).or_else(|| nonempty(&cfg.incognito.default_tunnel)).unwrap_or_else(|| "direct".into())
+        nonempty(&req.tunnel).unwrap_or_else(|| cfg.incognito_route())
     } else {
         nonempty(&req.tunnel).unwrap_or_else(|| cfg.egress.default_route.clone())
     };
@@ -281,6 +281,7 @@ mod tests {
     fn r2_require_tunnel_fails_closed() {
         let mut c = cfg();
         c.incognito.require_tunnel = true;
+        c.incognito.auto_tunnel = false; // otherwise the first tunnel is picked
         assert!(plan(&c, &req(Mode::Results, true)).is_err());
         let mut r = req(Mode::Results, true);
         r.tunnel = Some("vpn".into());
@@ -409,5 +410,17 @@ mod tests {
         let mut c = hermes_ai_cfg();
         c.hermes.retain(|h| !h.ephemeral);
         assert!(plan(&c, &req(Mode::Quick, true)).is_err());
+    }
+
+    #[test]
+    fn incognito_uses_the_vpn_automatically() {
+        let mut c = cfg(); // has a tunnel named "vpn"
+        assert_eq!(plan(&c, &req(Mode::Results, true)).unwrap().route_name, "vpn", "first tunnel by default");
+        assert_eq!(plan(&c, &req(Mode::Results, false)).unwrap().route_name, "direct", "normal mode unaffected");
+        c.incognito.auto_tunnel = false;
+        assert_eq!(plan(&c, &req(Mode::Results, true)).unwrap().route_name, "direct", "setting turns it off");
+        c.incognito.auto_tunnel = true;
+        c.tunnels.clear();
+        assert_eq!(plan(&c, &req(Mode::Results, true)).unwrap().route_name, "direct", "no tunnel: direct");
     }
 }

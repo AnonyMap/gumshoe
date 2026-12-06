@@ -63,6 +63,7 @@ pub async fn meta(State(st): State<SharedState>, role: Option<Extension<Role>>) 
         "allowed_modes": if role == Role::Visitor { json!(c.auth.visitor_modes) } else { json!(["results", "quick", "deep", "agent"]) },
         "history_allowed": role == Role::Admin || c.auth.visitor_history,
         "default_mode": c.ui.default_mode,
+        "handwriting": c.ui.handwriting,
         "history_enabled": c.history.enabled,
         "engines": c.engines.iter().map(|e| json!({"name": e.name, "kind": e.kind, "enabled": e.enabled})).collect::<Vec<_>>(),
         "providers": c.providers.iter().map(|p| json!({
@@ -76,6 +77,8 @@ pub async fn meta(State(st): State<SharedState>, role: Option<Extension<Role>>) 
         "tunnels": c.tunnels.iter().map(|t| json!({"name": t.name, "kind": t.kind})).collect::<Vec<_>>(),
         "default_route": c.egress.default_route,
         "incognito": c.incognito,
+        // Where incognito searches go when you don't pick (the VPN, usually).
+        "incognito_route": c.incognito_route(),
         "gateway_running": st.gateway.is_some(),
         "mcp_enabled": c.mcp.enabled,
     }))
