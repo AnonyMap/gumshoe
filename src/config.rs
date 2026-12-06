@@ -127,13 +127,31 @@ pub struct AuthConfig {
     pub proxy_user_header: String,
     /// How long a login session lasts.
     pub session_ttl_hours: u64,
-    /// Guest mode: visitors who are not signed in can search, and do nothing
-    /// else (see `auth::guest_allowed`). Needs `password` or `proxy` mode;
-    /// whoever signs in is the admin.
-    pub guests: bool,
-    /// Answer modes guests may use (`results`, `quick`, `deep`, `agent`).
-    /// Deep and Agent take the most GPU time.
-    pub guest_modes: Vec<crate::policy::Mode>,
+    /// What the password protects. `settings` (default): anyone who reaches
+    /// Gumshoe uses it normally without a password; the password unlocks
+    /// Settings (and SOUL.md, tunnels, Hermes) for a while. `everything`:
+    /// nothing works before signing in. See `auth::visitor_allowed`.
+    pub protect: Protect,
+    /// Answer modes usable without the password (`results`, `quick`, `deep`,
+    /// `agent`). Deep and Agent take the most GPU time.
+    #[serde(alias = "guest_modes")]
+    pub visitor_modes: Vec<crate::policy::Mode>,
+    /// History and saved answers work without the password. Turn off when
+    /// other people use your Gumshoe: their searches then aren't recorded,
+    /// and they can't see yours.
+    pub visitor_history: bool,
+    /// How long Settings stay unlocked after entering the password (they
+    /// also lock again when you close the Settings panel).
+    pub unlock_minutes: u64,
+}
+
+/// See [`AuthConfig::protect`].
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Protect {
+    #[default]
+    Settings,
+    Everything,
 }
 
 impl Default for AuthConfig {
@@ -144,8 +162,10 @@ impl Default for AuthConfig {
             password_hash_env: Some("GUMSHOE_PASSWORD_HASH".into()),
             proxy_user_header: "Remote-User".into(),
             session_ttl_hours: 24 * 7,
-            guests: false,
-            guest_modes: vec![
+            protect: Protect::Settings,
+            visitor_history: true,
+            unlock_minutes: 30,
+            visitor_modes: vec![
                 crate::policy::Mode::Results,
                 crate::policy::Mode::Quick,
                 crate::policy::Mode::Deep,
@@ -622,19 +642,14 @@ impl Config {
             toml::to_string_pretty(self)?
         );
         let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, path)?;
+        std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| {
+            anyhow::anyhow!("can't write {}: {e}{}", path.display(), crate::config::permission_hint(&e))
+        })?;
         Ok(())
     }
 
     /// Structural checks that serde cannot express.
     pub fn validate(&self) -> anyhow::Result<()> {
-        if self.auth.guests && self.auth.mode == AuthMode::None {
-            anyhow::bail!(
-                "auth.guests needs auth.mode = \"password\" or \"proxy\": with no login everyone is already admin, \
-                 so there would be no one to restrict"
-            );
-        }
         fn unique<'a>(what: &str, names: impl Iterator<Item = &'a str>) -> anyhow::Result<()> {
             let mut seen = HashSet::new();
             for n in names {
@@ -935,6 +950,19 @@ impl Config {
     }
 }
 
+/// Extra advice for "Permission denied" on Gumshoe's data directory, the
+/// usual cause of "settings won't save": the directory belongs to the wrong
+/// user on the host (see `install.sh`, "Data directory ownership").
+pub fn permission_hint(e: &std::io::Error) -> &'static str {
+    if e.kind() == std::io::ErrorKind::PermissionDenied {
+        ". Gumshoe runs as uid 10001 and must own its data directory. On the host, in the gumshoe folder: \
+         `podman unshare chown -R 10001:10001 deploy/data` (rootless Podman) or \
+         `sudo chown -R 10001:10001 deploy/data` (Docker or rootful Podman), then restart the gumshoe container"
+    } else {
+        ""
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1085,5 +1113,12 @@ mod tests {
         cfg.providers.push(cloud);
         // Cloud endpoints still go through the incognito route.
         assert_eq!(cfg.gateway_direct_hosts(), vec!["llama:8081", "host.containers.internal:8082"]);
+    }
+
+    #[test]
+    fn permission_errors_say_how_to_fix_ownership() {
+        let e = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(permission_hint(&e).contains("chown -R 10001:10001 deploy/data"));
+        assert_eq!(permission_hint(&std::io::Error::from(std::io::ErrorKind::NotFound)), "");
     }
 }

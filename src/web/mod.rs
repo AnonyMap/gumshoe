@@ -45,7 +45,9 @@ pub fn router(state: SharedState) -> Router {
         .route("/api/tunnels/{name}", delete(api::tunnel_delete))
         .route("/api/tunnels/{name}/test", post(api::tunnel_test))
         .route("/api/status", get(api::status))
-        .route("/api/doctor", post(api::doctor));
+        .route("/api/doctor", post(api::doctor))
+        .route("/api/unlock", post(api::unlock))
+        .route("/api/lock", post(api::lock));
 
     Router::new()
         // `/`, `/search?q=` (browser search-bar integration) and `/incognito`
@@ -114,29 +116,24 @@ fn escape_html(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
-fn render_login(cfg: &crate::config::Config, error: Option<&str>) -> Html<String> {
+fn render_login(error: Option<&str>) -> Html<String> {
     let msg = error.map(|e| format!("<p class=\"login-error\">{}</p>", escape_html(e))).unwrap_or_default();
-    // Guest mode: signing in is optional, so offer the way back.
-    let guest =
-        if cfg.auth.guests { "<p class=\"login-guest\"><a href=\"/\">Search without signing in</a></p>" } else { "" };
-    Html(LOGIN_HTML.replace("{{error}}", &msg).replace("{{guest}}", guest))
+    Html(LOGIN_HTML.replace("{{error}}", &msg))
 }
 
 async fn login_page(State(state): State<SharedState>) -> Response {
     let cfg = state.config();
-    if cfg.auth.mode != AuthMode::Password {
+    // protect = "settings": no login page; Settings asks for the password.
+    if cfg.auth.mode != AuthMode::Password || cfg.auth.protect == crate::config::Protect::Settings {
         return Redirect::to("/").into_response();
     }
     if auth::password_hash(&cfg).is_none() {
-        return render_login(
-            &cfg,
-            Some(
+        return render_login(Some(
             "No password is set. Run `gumshoe hash-password`, put the result in GUMSHOE_PASSWORD_HASH, and restart.",
-        ),
-        )
+        ))
         .into_response();
     }
-    render_login(&cfg, None).into_response()
+    render_login(None).into_response()
 }
 
 #[derive(Deserialize)]
@@ -153,9 +150,9 @@ async fn login_submit(State(state): State<SharedState>, Form(form): Form<LoginFo
     if !ok {
         // Slow down guessing. Single-user app: a fixed delay is enough.
         tokio::time::sleep(Duration::from_secs(1)).await;
-        return (StatusCode::UNAUTHORIZED, render_login(&cfg, Some("Wrong password."))).into_response();
+        return (StatusCode::UNAUTHORIZED, render_login(Some("Wrong password."))).into_response();
     }
-    let ttl = Duration::from_secs(cfg.auth.session_ttl_hours.max(1) * 3600);
+    let ttl = auth::session_ttl(&cfg);
     let token = state.sessions.create(ttl);
     let mut resp = Redirect::to("/").into_response();
     if let Ok(v) = HeaderValue::from_str(&auth::session_cookie(&cfg, &token, ttl.as_secs())) {

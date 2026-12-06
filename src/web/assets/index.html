@@ -37,8 +37,8 @@
       <button class="btn btn-quiet" type="button" data-drawer="history" id="history-btn">History</button>
       <button class="btn btn-quiet" type="button" data-drawer="saved" id="saved-btn">Saved</button>
       <button class="btn btn-quiet" type="button" data-drawer="settings" id="settings-btn">Settings</button>
-      <!-- Guest mode: visitors who aren't signed in only search (auth.rs). -->
-      <a class="btn btn-quiet" id="sign-in" href="/login" hidden>Sign in</a>
+      <!-- Only with auth.protect = "everything"; normally Settings asks for
+           the password itself and locks again when closed (auth.rs). -->
       <form class="sign-out" id="sign-out" method="post" action="/logout" hidden>
         <button class="btn btn-quiet" type="submit">Sign out</button>
       </form>

@@ -32,20 +32,20 @@ fn error(status: StatusCode, msg: impl Into<String>) -> Response {
 /// Who is asking (set by `auth::require_auth`). Missing only if a route was
 /// mounted without the middleware; treat that as the least privileged role.
 fn role_of(role: Option<Extension<Role>>) -> Role {
-    role.map_or(Role::Guest, |Extension(r)| r)
+    role.map_or(Role::Visitor, |Extension(r)| r)
 }
 
-/// Guests always use the AI the admin chose (no provider/instance override)
-/// and only the modes the admin allows.
-fn apply_guest_rules(cfg: &Config, role: Role, req: &mut AnswerRequest) -> Result<(), String> {
+/// Visitors always use the AI the admin chose (no provider/instance
+/// override) and only the modes the admin allows.
+fn apply_visitor_rules(cfg: &Config, role: Role, req: &mut AnswerRequest) -> Result<(), String> {
     if role == Role::Admin {
         return Ok(());
     }
     req.provider = None;
     req.instance = None;
-    if !cfg.auth.guest_modes.contains(&req.mode) {
+    if !cfg.auth.visitor_modes.contains(&req.mode) {
         let name = serde_json::to_value(req.mode).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
-        return Err(format!("Guests can't use {name} mode here. Sign in, or pick another mode."));
+        return Err(format!("{name} mode is turned off here (Settings → Privacy). Pick another mode."));
     }
     Ok(())
 }
@@ -58,9 +58,10 @@ pub async fn meta(State(st): State<SharedState>, role: Option<Extension<Role>>) 
         "demo": st.demo,
         "auth_mode": c.auth.mode,
         "role": role,
-        "guests": c.auth.guests,
-        // What a guest may use; the admin may use everything.
-        "allowed_modes": if role == Role::Guest { json!(c.auth.guest_modes) } else { json!(["results", "quick", "deep", "agent"]) },
+        "protect": c.auth.protect,
+        // What a visitor may use; the admin may use everything.
+        "allowed_modes": if role == Role::Visitor { json!(c.auth.visitor_modes) } else { json!(["results", "quick", "deep", "agent"]) },
+        "history_allowed": role == Role::Admin || c.auth.visitor_history,
         "default_mode": c.ui.default_mode,
         "history_enabled": c.history.enabled,
         "engines": c.engines.iter().map(|e| json!({"name": e.name, "kind": e.kind, "enabled": e.enabled})).collect::<Vec<_>>(),
@@ -90,15 +91,16 @@ pub async fn search(
     req.mode = Mode::Results;
     let cfg = st.config();
     let role = role_of(role);
-    if let Err(msg) = apply_guest_rules(&cfg, role, &mut req) {
+    if let Err(msg) = apply_visitor_rules(&cfg, role, &mut req) {
         return error(StatusCode::FORBIDDEN, msg);
     }
     let mut plan = match policy::plan(&cfg, &req) {
         Ok(p) => p,
         Err(msg) => return error(StatusCode::BAD_REQUEST, msg),
     };
-    // Guests never write to the admin's history (Plan::record is the gate).
-    plan.record &= role == Role::Admin;
+    // Visitors' searches are recorded only if they share the history
+    // (auth.visitor_history). Plan::record is the gate.
+    plan.record &= role == Role::Admin || cfg.auth.visitor_history;
     let route = match st.egress.route(&cfg, &plan.route_name).await {
         Ok(r) => r,
         Err(e) => return error(StatusCode::BAD_GATEWAY, format!("route {}: {e}", plan.route_name)),
@@ -124,15 +126,16 @@ pub async fn answer(
 ) -> Response {
     let cfg = st.config();
     let role = role_of(role);
-    if let Err(msg) = apply_guest_rules(&cfg, role, &mut req) {
+    if let Err(msg) = apply_visitor_rules(&cfg, role, &mut req) {
         return error(StatusCode::FORBIDDEN, msg);
     }
     let mut plan = match policy::plan(&cfg, &req) {
         Ok(p) => p,
         Err(msg) => return error(StatusCode::BAD_REQUEST, msg),
     };
-    // Guests never write to the admin's history (Plan::record is the gate).
-    plan.record &= role == Role::Admin;
+    // Visitors' searches are recorded only if they share the history
+    // (auth.visitor_history). Plan::record is the gate.
+    plan.record &= role == Role::Admin || cfg.auth.visitor_history;
     let (tx, rx) = tokio::sync::mpsc::channel(64);
     let state = st.clone();
     tokio::spawn(async move {
@@ -358,7 +361,7 @@ pub async fn tunnel_test(State(st): State<SharedState>, Path(name): Path<String>
 /// Cheap (no model calls); `POST /api/doctor` runs the full checks.
 pub async fn status(State(st): State<SharedState>, role: Option<Extension<Role>>) -> Json<Value> {
     let cfg = st.config();
-    let guest = role_of(role) == Role::Guest;
+    let guest = role_of(role) == Role::Visitor;
     let gateway = match st.gateway.as_ref().map(|g| g.current()) {
         None => json!({"state": "disabled"}),
         Some(GatewayRoute::Closed) => json!({"state": "closed"}),
@@ -391,7 +394,7 @@ pub async fn status(State(st): State<SharedState>, role: Option<Extension<Role>>
         })
     });
     if guest {
-        // Enough for the status light; no URLs, error details or tunnel state.
+        // Visitors: enough for the status light; no URLs, error details or tunnel state.
         let hermes: Vec<Value> = hermes
             .iter()
             .map(|h| {
@@ -415,4 +418,46 @@ pub async fn status(State(st): State<SharedState>, role: Option<Extension<Role>>
 pub async fn doctor(State(st): State<SharedState>) -> Json<Value> {
     let checks = crate::doctor::run(&st, true).await;
     Json(json!({"checks": checks}))
+}
+
+#[derive(Deserialize)]
+pub struct UnlockBody {
+    password: String,
+}
+
+/// Unlock Settings with the password (`auth.protect = "settings"`): a
+/// session cookie valid for `auth.unlock_minutes`. Same cookie as /login.
+pub async fn unlock(State(st): State<SharedState>, Json(body): Json<UnlockBody>) -> Response {
+    let cfg = st.config();
+    if cfg.auth.mode != crate::config::AuthMode::Password {
+        return error(StatusCode::BAD_REQUEST, "Sign in through your reverse proxy to change settings.");
+    }
+    let Some(hash) = crate::auth::password_hash(&cfg) else {
+        return error(StatusCode::BAD_REQUEST, "No password is set. Run ./install.sh --password '...' on the server.");
+    };
+    if !crate::auth::verify_password(&body.password, &hash) {
+        // Slow down guessing, as on the login page.
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        // 403, not 401: the page treats 401 as "go to the login page".
+        return error(StatusCode::FORBIDDEN, "Wrong password.");
+    }
+    let ttl = crate::auth::session_ttl(&cfg);
+    let token = st.sessions.create(ttl);
+    let mut resp = Json(json!({"ok": true, "minutes": ttl.as_secs() / 60})).into_response();
+    if let Ok(v) = HeaderValue::from_str(&crate::auth::session_cookie(&cfg, &token, ttl.as_secs())) {
+        resp.headers_mut().insert(axum::http::header::SET_COOKIE, v);
+    }
+    resp
+}
+
+/// Lock Settings again (ends the session). Harmless when not unlocked.
+pub async fn lock(State(st): State<SharedState>, headers: axum::http::HeaderMap) -> Response {
+    if let Some(t) = crate::auth::cookie(&headers, crate::auth::COOKIE) {
+        st.sessions.remove(&t);
+    }
+    let mut resp = Json(json!({"ok": true})).into_response();
+    if let Ok(v) = HeaderValue::from_str(&crate::auth::session_cookie(&st.config(), "", 0)) {
+        resp.headers_mut().insert(axum::http::header::SET_COOKIE, v);
+    }
+    resp
 }

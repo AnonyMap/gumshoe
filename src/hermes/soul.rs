@@ -62,7 +62,9 @@ impl SoulStore {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(&self.path, content)?;
+        std::fs::write(&self.path, content).map_err(|e| {
+            anyhow::anyhow!("can't write {}: {e}{}", self.path.display(), crate::config::permission_hint(&e))
+        })?;
         Ok(())
     }
 

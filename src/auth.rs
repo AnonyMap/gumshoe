@@ -14,14 +14,16 @@
 //! Exempt routes: `/login`, `/healthz`, `/assets/*`, `/opensearch.xml`, and
 //! `/mcp` (which has its own bearer tokens).
 //!
-//! Roles: a signed-in user (or anyone in `none` mode) is the **admin**. With
-//! `auth.guests = true`, everyone else is a **guest**: they can search and
-//! read answers, nothing more. Guest access is an allowlist
-//! ([`guest_allowed`]), so a new route is admin-only unless added there on
-//! purpose. Guests can't change settings, SOUL.md, tunnels or Hermes; their
-//! searches are never recorded and always use the admin's chosen AI.
-//! (Hermes itself can't be reprogrammed from a chat either: the managed config
-//! has no file, terminal, memory or skills tools — `hermes/managed.rs`.)
+//! Roles: with `auth.protect = "settings"` (the default) anyone who reaches
+//! Gumshoe is a **visitor** and uses it normally — search, answers and (if
+//! `visitor_history`) history and saved answers — with no password. The
+//! password unlocks the **admin** role for `unlock_minutes`: Settings,
+//! SOUL.md, tunnels, Hermes, doctor. Visitor access is an allowlist
+//! ([`visitor_allowed`]), so a new route is admin-only unless added there on
+//! purpose. Visitors can't pick a different AI than the admin chose.
+//! (Hermes itself can't be reprogrammed from a chat either: the managed
+//! config has no file, terminal, memory or skills tools — `hermes/managed.rs`.)
+//! With `protect = "everything"`, nothing works before signing in.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -87,6 +89,15 @@ pub fn password_hash(cfg: &Config) -> Option<String> {
     resolve_secret(&cfg.auth.password_hash, &cfg.auth.password_hash_env)
 }
 
+/// How long a password session lasts: an unlock (protect = settings) is
+/// short, a full sign-in (protect = everything) long.
+pub fn session_ttl(cfg: &Config) -> Duration {
+    match cfg.auth.protect {
+        crate::config::Protect::Settings => Duration::from_secs(cfg.auth.unlock_minutes.max(1) * 60),
+        crate::config::Protect::Everything => Duration::from_secs(cfg.auth.session_ttl_hours.max(1) * 3600),
+    }
+}
+
 /// Read one cookie value from the request headers.
 pub fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     headers
@@ -120,28 +131,37 @@ fn exempt(path: &str) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
+    /// Signed in / unlocked (or `auth.mode = "none"`): everything.
     Admin,
-    Guest,
+    /// Not signed in, `protect = "settings"`: normal use only.
+    Visitor,
 }
 
-/// Admin if authenticated; guest if guest mode is on; otherwise nobody.
+/// Admin if authenticated; visitor if the password only protects settings;
+/// otherwise nobody (sign in first).
 pub fn role(state: &SharedState, cfg: &Config, headers: &HeaderMap) -> Option<Role> {
     if is_authenticated(state, cfg, headers) {
         Some(Role::Admin)
-    } else if cfg.auth.guests {
-        Some(Role::Guest)
+    } else if cfg.auth.protect == crate::config::Protect::Settings {
+        Some(Role::Visitor)
     } else {
         None
     }
 }
 
-/// The complete list of what guests may do. Everything else is admin-only.
-pub fn guest_allowed(method: &Method, path: &str) -> bool {
+/// The complete list of what visitors may do. Everything else is admin-only.
+pub fn visitor_allowed(cfg: &Config, method: &Method, path: &str) -> bool {
+    let history = cfg.auth.visitor_history
+        && (path == "/api/history"
+            || path == "/api/saved"
+            || path.starts_with("/api/history/")
+            || path.starts_with("/api/saved/"));
     match *method {
         Method::GET | Method::HEAD => {
-            matches!(path, "/" | "/search" | "/incognito" | "/api/meta" | "/api/status")
+            matches!(path, "/" | "/search" | "/incognito" | "/api/meta" | "/api/status") || history
         }
-        Method::POST => matches!(path, "/api/search" | "/api/answer"),
+        Method::POST => matches!(path, "/api/search" | "/api/answer" | "/api/unlock" | "/api/lock") || history,
+        Method::DELETE => history,
         _ => false,
     }
 }
@@ -168,15 +188,15 @@ pub async fn require_auth(State(state): State<SharedState>, req: Request, next: 
     let is_api = path.starts_with("/api/");
 
     let role = role(&state, &cfg, req.headers());
-    if role == Some(Role::Guest) && !guest_allowed(req.method(), &path) {
+    if role == Some(Role::Visitor) && !visitor_allowed(&cfg, req.method(), &path) {
         return if is_api {
             (
                 StatusCode::FORBIDDEN,
-                axum::Json(serde_json::json!({"error": "sign in to do that (guests can only search)"})),
+                axum::Json(serde_json::json!({"error": "Locked: unlock Settings with the password first."})),
             )
                 .into_response()
         } else {
-            Redirect::to("/login").into_response()
+            Redirect::to("/").into_response()
         };
     }
     let Some(role) = role else {
