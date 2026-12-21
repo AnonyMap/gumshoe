@@ -6,6 +6,9 @@
 
 A self-hosted search engine for your own AI server. It searches several engines at once and answers with citations through its own [Hermes Agent](https://hermes-agent.nousresearch.com/docs), which runs on any OpenAI-compatible model (local or cloud) and can also research a question on its own. An incognito mode stores nothing and can send every search, and the agent's own traffic, out through a WireGuard tunnel of your choosing.
 
+> **Built with AI**<br>
+> I used Claude, an AI coding assistant, to write much of Gumshoe's code and tests.
+
 ![Deep dive answer with per-source summaries](docs/screenshots/02-deep-dive.png)
 
 ## What it does
